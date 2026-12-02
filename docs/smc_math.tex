@@ -11,7 +11,7 @@
 \newcommand{\wref}{\omega_R}
 \newcommand{\sat}{\operatorname{sat}}
 \newcommand{\dd}{\mathrm{d}}
-\title{Differential-Drive SMC Surface Catalogue\\\large Error dynamics, reaching laws, and input reconstruction}
+\title{Differential-Drive SMC Mathematics\\\large Error Dynamics, Reaching Laws, and Control Inputs}
 \author{SCROBOT / SMC mathematical notes}
 \date{2 December 2026}
 \begin{document}
@@ -20,8 +20,10 @@
 Mathematical catalogue of differential-drive tracking-error dynamics and
 sliding-mode designs.  The document derives $\mathbf e$, $\dot{\mathbf e}$,
 $\ddot{\mathbf e}$; lists all requested sliding variables and their
-first derivatives; then adds explicit reaching laws and derives the
-velocity commands $(v,\omega)$ \emph{where mathematically determined}.
+first derivatives; and derives each reaching law and its input equations
+\emph{immediately after the corresponding sliding-surface definition}.
+The results include
+velocity commands $(v,\omega)$ where mathematically determined.
 Three derivative-type individual surfaces overconstrain two inputs.
 The mixed algebraic/derivative surface pairs generally produce a
 \emph{dynamic feedback controller}: one velocity is computed directly,
@@ -33,6 +35,8 @@ and SMC-2s recorded separately for comparison.  The model assumes a
 feasible reference trajectory; it is not a proof for the lab's moving
 robot-dependent Pure-Pursuit carrot or actuator-limited motion.
 \end{abstract}
+\tableofcontents
+\bigskip
 
 \section{Model assumptions and tracking-error definitions}
 \paragraph{Robot inputs.}
@@ -175,9 +179,55 @@ For $k_i>0$, this is strictly negative whenever $\mathbf s\ne0$.
 Eq.~\eqref{eq:reaching} must be established from the actual input
 matrix; stable sliding variables alone do not prove convergence of all
 three pose errors (the remaining \emph{zero dynamics} also matter).
-The control reconstruction for this reaching law is derived in the next
-section.  In particular, the derivatives of velocity-type surfaces involve
+The control reconstruction for each reaching law follows its
+corresponding controller definition below.  In particular, the derivatives of velocity-type surfaces involve
 $\dot v,\dot\omega$ and must not be confused with direct velocity inputs.
+
+\section{Reaching-law convention and available inputs}
+\label{sec:reaching-convention}
+\subsection{Reaching functions and Lyapunov interpretation}
+Define a reaching function for each surface independently:
+\begin{equation}
+\boxed{\mathcal Q_i(z):=k_i z+\eta_i\sat(z/\phi_i),\qquad
+k_i>0,\;\eta_i\ge0,\;\phi_i>0.}
+\label{eq:Qi}
+\end{equation}
+We request the \emph{actual differential equation}
+\begin{equation}
+\boxed{\dot s_i=-\mathcal Q_i(s_i).}
+\label{eq:reach-actual}
+\end{equation}
+When the required inputs exist and exactly implement this equation,
+\begin{equation}
+\begin{split}
+V&=\frac12\sum_i s_i^2,\\
+\dot V&=-\sum_i\left[k_i s_i^2+\eta_i s_i\sat(s_i/\phi_i)\right]
+<0\quad\text{for }\mathbf s\ne0.
+\end{split}
+\label{eq:V-conditional}
+\end{equation}
+Because the saturation function is continuous, the near-origin
+convergence from $k_i>0$ is asymptotic rather than ideal finite-time
+sign-switching reaching.  This inequality proves convergence of the
+\emph{sliding variables only}, not of all three position errors.
+
+\paragraph{Inputs and dynamic extension.}
+For the original unicycle, the command is $\mathbf u=(v,\omega)$.
+A surface $s=\dot e+ce$ itself contains a velocity command.
+Consequently, its reaching law $\dot s=-\mathcal Q(s)$ generally
+specifies an \emph{input derivative} ($\dot v$ and/or $\dot\omega$).
+An expression for $\dot\omega$ is not an algebraic command for
+$\omega$: to realize it, integrate
+\begin{equation}
+\omega(t)=\omega(0)+\int_0^t\dot\omega(\tau)\,\dd\tau,
+\label{eq:omega-integral}
+\end{equation}
+and likewise for $v$.  The augmented model must include this
+integrator state and a suitable initial velocity.  This is a valid
+\emph{dynamic-extension design} under ideal differentiation and
+integrator assumptions, but differs from an ordinary memoryless
+kinematic feedback law.  A controller that substitutes $s=0$ directly
+is an \emph{on-manifold equivalent control}, not a reaching controller.
 
 \section{Case A: three individual derivative-type surfaces}
 For each of the three pose errors choose the familiar form
@@ -226,202 +276,7 @@ two. A Lyapunov proof based solely on Eq.~\eqref{eq:Vnegative} would
 therefore be unjustified without extra compatibility conditions or a
 different control model.
 
-\section{Case B: two-error algebraic surface plus one leftover derivative surface}
-Here the paired sliding surface is \emph{exactly} a linear combination
-of two pose errors, $s_{ij}=e_i+c_{ij}e_j$. It is \textbf{not}
-$\dot{(e_i+c_{ij}e_j)}+k(e_i+c_{ij}e_j)$.
-The leftover error uses $s_k=\dot e_k+c_k e_k$ as requested.
-
-\subsection{B1: couple $e_x,e_y$; leftover $e_\theta$}
-Select the coefficient $\mu_{xy}$ and $c_\theta>0$:
-\begin{equation}
-\boxed{\begin{aligned}
-s_{xy}&=\ex+\mu_{xy}\ey,\\
-s_\theta&=\dot\et+c_\theta\et
-=\wref-\omega+c_\theta\et.
-\end{aligned}}
-\label{eq:B1s}
-\end{equation}
-Direct differentiation gives
-\begin{equation}
-\boxed{\begin{aligned}
-\dot s_{xy}&=X+\mu_{xy}Y\\
-&=\vr(\cos\et+\mu_{xy}\sin\et)-v
-+\omega(\ey-\mu_{xy}\ex),\\
-\dot s_\theta&=\ddot\et+c_\theta\dot\et
-=\dot\wref-\dot\omega+c_\theta(\wref-\omega).
-\end{aligned}}
-\label{eq:B1sdot}
-\end{equation}
-Lyapunov candidate (no unconditional stability claim):
-\begin{equation}
-\boxed{V_{B1}=\tfrac12(s_{xy}^2+s_\theta^2),\qquad
-\dot V_{B1}=s_{xy}\dot s_{xy}+s_\theta\dot s_\theta.}
-\label{eq:VB1}
-\end{equation}
-The equalities $s_{xy}=0$ and $s_\theta=0$ alone do not imply
-$\ex=\ey=\et=0$; a position-error degree of freedom remains.
-
-\subsection{B2: couple $e_x,e_\theta$; leftover $e_y$}
-Select $\mu_{x\theta}$ (units of length per radian if the angular
-error is treated in radians) and $c_y>0$:
-\begin{equation}
-\boxed{\begin{aligned}
-s_{x\theta}&=\ex+\mu_{x\theta}\et,\\
-s_y&=\dot\ey+c_y\ey
-=\vr\sin\et-\omega\ex+c_y\ey.
-\end{aligned}}
-\label{eq:B2s}
-\end{equation}
-Differentiation gives
-\begin{equation}
-\boxed{\begin{aligned}
-\dot s_{x\theta}&=X+\mu_{x\theta}H\\
-&=\vr\cos\et+\mu_{x\theta}\wref-v
-+\omega(\ey-\mu_{x\theta}),\\
-\dot s_y&=\ddot\ey+c_y\dot\ey\\
-&=\dot\vr\sin\et+\vr\wref\cos\et
--2\vr\omega\cos\et+\omega v-\ex\dot\omega-\omega^2\ey\\
-&\quad+c_y(\vr\sin\et-\omega\ex).
-\end{aligned}}
-\label{eq:B2sdot}
-\end{equation}
-\begin{equation}
-\boxed{V_{B2}=\tfrac12(s_{x\theta}^2+s_y^2),\qquad
-\dot V_{B2}=s_{x\theta}\dot s_{x\theta}+s_y\dot s_y.}
-\label{eq:VB2}
-\end{equation}
-The leftover lateral sliding derivative contains the acceleration
-input $\dot\omega$ multiplied by $-\ex$, which vanishes on $\ex=0$.
-This must be considered when attempting a future reaching-law design.
-
-\subsection{B3: couple $e_\theta,e_y$; leftover $e_x$}
-Choose $\mu_{\theta y}$ (radians per metre) and $c_x>0$:
-\begin{equation}
-\boxed{\begin{aligned}
-s_{\theta y}&=\et+\mu_{\theta y}\ey,\\
-s_x&=\dot\ex+c_x\ex
-=\vr\cos\et-v+\omega\ey+c_x\ex.
-\end{aligned}}
-\label{eq:B3s}
-\end{equation}
-Then
-\begin{equation}
-\boxed{\begin{aligned}
-\dot s_{\theta y}&=H+\mu_{\theta y}Y\\
-&=\wref+\mu_{\theta y}\vr\sin\et
--(1+\mu_{\theta y}\ex)\omega,\\
-\dot s_x&=\ddot\ex+c_x\dot\ex\\
-&=\dot\vr\cos\et-\vr\wref\sin\et
-+2\vr\omega\sin\et-\dot v+\dot\omega\ey-\omega^2\ex\\
-&\quad+c_x(\vr\cos\et-v+\omega\ey).
-\end{aligned}}
-\label{eq:B3sdot}
-\end{equation}
-\begin{equation}
-\boxed{V_{B3}=\tfrac12(s_{\theta y}^2+s_x^2),\qquad
-\dot V_{B3}=s_{\theta y}\dot s_{\theta y}+s_x\dot s_x.}
-\label{eq:VB3}
-\end{equation}
-For forward $\vr>0$, the relation $s_{\theta y}=0$ provides
-an angular correction tied to $\ey$. Nevertheless, the full pose
-stability proof requires the actual reaching design and zero dynamics;
-the candidate $V_{B3}$ alone is insufficient. This configuration
-is \emph{not} the same as the repo's existing SMC-2s because its
-leftover surface includes $\dot e_x$.
-
-\section{Case C: one algebraic surface coupling all three errors}
-Use the exact requested form:
-\begin{equation}
-\boxed{s_{xyz}=\ex+c_1\ey+c_2\et.}
-\label{eq:Cs}
-\end{equation}
-Its first derivative is
-\begin{equation}
-\boxed{\begin{aligned}
-\dot s_{xyz}&=X+c_1Y+c_2H\\
-&=\vr(\cos\et+c_1\sin\et)+c_2\wref-v
- +(\ey-c_1\ex-c_2)\omega.
-\end{aligned}}
-\label{eq:Csdot}
-\end{equation}
-If the intended coefficients from the earlier one-surface study are
-$c_1=\lambda^2$, $c_2=2\lambda$, this becomes
-\begin{equation}
-\boxed{\begin{aligned}
-s_{xyz}&=\ex+\lambda^2\ey+2\lambda\et,\\
-\dot s_{xyz}&=\vr(\cos\et+\lambda^2\sin\et)
-+2\lambda\wref-v
-+(\ey-\lambda^2\ex-2\lambda)\omega.
-\end{aligned}}
-\label{eq:Clambda}
-\end{equation}
-\textbf{Units:} $c_1$ is dimensionless and $c_2$ has units of
-length per radian if $s_{xyz}$ is measured in length. Setting
-$c_1=\lambda^2,c_2=2\lambda$ literally requires appropriate
-nondimensionalization or separate dimensional scaling. It is often
-cleaner to define $\bar e_x=\ex/L_0$, $\bar e_y=\ey/L_0$ and use
-$\bar s=\bar e_x+\lambda^2\bar e_y+2\lambda\et$, with $L_0>0$.
-
-\begin{equation}
-\boxed{V_C=\tfrac12 s_{xyz}^2,\qquad
-\dot V_C=s_{xyz}\dot s_{xyz}.}
-\label{eq:VC}
-\end{equation}
-A single equation for $\dot s_{xyz}$ does not independently
-specify both velocity inputs $v,\omega$. Moreover, $s_{xyz}=0$
-defines only one linear condition on three pose errors: two internal
-error coordinates remain free. Even if $s_{xyz}\to0$, full pose
-convergence is not established without additional arguments.
-
-
-\section{Reaching laws and reconstruction of $v,\omega$}
-\label{sec:controls}
-\subsection{A common reaching-law and Lyapunov convention}
-Define a reaching function for each surface independently:
-\begin{equation}
-\boxed{\mathcal Q_i(z):=k_i z+\eta_i\sat(z/\phi_i),\qquad
-k_i>0,\;\eta_i\ge0,\;\phi_i>0.}
-\label{eq:Qi}
-\end{equation}
-We request the \emph{actual differential equation}
-\begin{equation}
-\boxed{\dot s_i=-\mathcal Q_i(s_i).}
-\label{eq:reach-actual}
-\end{equation}
-When the required inputs exist and exactly implement this equation,
-\begin{equation}
-\begin{split}
-V&=\frac12\sum_i s_i^2,\\
-\dot V&=-\sum_i\left[k_i s_i^2+\eta_i s_i\sat(s_i/\phi_i)\right]
-<0\quad\text{for }\mathbf s\ne0.
-\end{split}
-\label{eq:V-conditional}
-\end{equation}
-Because the saturation function is continuous, the near-origin
-convergence from $k_i>0$ is asymptotic rather than ideal finite-time
-sign-switching reaching.  This inequality proves convergence of the
-\emph{sliding variables only}, not of all three position errors.
-
-\paragraph{Inputs and dynamic extension.}
-For the original unicycle, the command is $\mathbf u=(v,\omega)$.
-A surface $s=\dot e+ce$ itself contains a velocity command.
-Consequently, its reaching law $\dot s=-\mathcal Q(s)$ generally
-specifies an \emph{input derivative} ($\dot v$ and/or $\dot\omega$).
-An expression for $\dot\omega$ is not an algebraic command for
-$\omega$: to realize it, integrate
-\begin{equation}
-\omega(t)=\omega(0)+\int_0^t\dot\omega(\tau)\,\dd\tau,
-\label{eq:omega-integral}
-\end{equation}
-and likewise for $v$.  The augmented model must include this
-integrator state and a suitable initial velocity.  This is a valid
-\emph{dynamic-extension design} under ideal differentiation and
-integrator assumptions, but differs from an ordinary memoryless
-kinematic feedback law.  A controller that substitutes $s=0$ directly
-is an \emph{on-manifold equivalent control}, not a reaching controller.
-
-\subsection{Case A: three independent derivative-type surfaces}
+\subsection{Reaching laws, input solvability, and stability}
 For brevity define the three requested reaching functions
 $\mathcal Q_x(s_x)$, $\mathcal Q_y(s_y)$,
 $\mathcal Q_\theta(s_\theta)$.  Substituting
@@ -480,7 +335,43 @@ v=\vr\cos\et+\ey\omega+c_x\ex,\\
 \end{equation}
 The last line again demonstrates the overconstraint.
 
-\subsection{Case B1: coupled $(e_x,e_y)$, leftover $e_\theta$}
+\section{Case B: two-error algebraic surface plus one leftover derivative surface}
+Here the paired sliding surface is \emph{exactly} a linear combination
+of two pose errors, $s_{ij}=e_i+c_{ij}e_j$. It is \textbf{not}
+$\dot{(e_i+c_{ij}e_j)}+k(e_i+c_{ij}e_j)$.
+The leftover error uses $s_k=\dot e_k+c_k e_k$ as requested.
+
+\subsection{B1: couple $e_x,e_y$; leftover $e_\theta$}
+Select the coefficient $\mu_{xy}$ and $c_\theta>0$:
+\begin{equation}
+\boxed{\begin{aligned}
+s_{xy}&=\ex+\mu_{xy}\ey,\\
+s_\theta&=\dot\et+c_\theta\et
+=\wref-\omega+c_\theta\et.
+\end{aligned}}
+\label{eq:B1s}
+\end{equation}
+Direct differentiation gives
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{xy}&=X+\mu_{xy}Y\\
+&=\vr(\cos\et+\mu_{xy}\sin\et)-v
++\omega(\ey-\mu_{xy}\ex),\\
+\dot s_\theta&=\ddot\et+c_\theta\dot\et
+=\dot\wref-\dot\omega+c_\theta(\wref-\omega).
+\end{aligned}}
+\label{eq:B1sdot}
+\end{equation}
+Lyapunov candidate (no unconditional stability claim):
+\begin{equation}
+\boxed{V_{B1}=\tfrac12(s_{xy}^2+s_\theta^2),\qquad
+\dot V_{B1}=s_{xy}\dot s_{xy}+s_\theta\dot s_\theta.}
+\label{eq:VB1}
+\end{equation}
+The equalities $s_{xy}=0$ and $s_\theta=0$ alone do not imply
+$\ex=\ey=\et=0$; a position-error degree of freedom remains.
+
+\subsubsection{Reaching law, $v$, $\dot\omega$, and stability}
 Write $\mu=\mu_{xy}$, $s_1=s_{xy}$, $s_2=s_\theta$,
 $\mathcal Q_1=\mathcal Q_{xy}$ and
 $\mathcal Q_2=\mathcal Q_{\theta}$.  The reaching laws are
@@ -539,7 +430,40 @@ On a straight reference $\wref=0$ and after $\et\to0$,
 the remaining $\ey$ is not forced to zero.  Thus negative
 $\dot V_{B1}$ does not prove complete pose tracking.
 
-\subsection{Case B2: coupled $(e_x,e_\theta)$, leftover $e_y$}
+\subsection{B2: couple $e_x,e_\theta$; leftover $e_y$}
+Select $\mu_{x\theta}$ (units of length per radian if the angular
+error is treated in radians) and $c_y>0$:
+\begin{equation}
+\boxed{\begin{aligned}
+s_{x\theta}&=\ex+\mu_{x\theta}\et,\\
+s_y&=\dot\ey+c_y\ey
+=\vr\sin\et-\omega\ex+c_y\ey.
+\end{aligned}}
+\label{eq:B2s}
+\end{equation}
+Differentiation gives
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{x\theta}&=X+\mu_{x\theta}H\\
+&=\vr\cos\et+\mu_{x\theta}\wref-v
++\omega(\ey-\mu_{x\theta}),\\
+\dot s_y&=\ddot\ey+c_y\dot\ey\\
+&=\dot\vr\sin\et+\vr\wref\cos\et
+-2\vr\omega\cos\et+\omega v-\ex\dot\omega-\omega^2\ey\\
+&\quad+c_y(\vr\sin\et-\omega\ex).
+\end{aligned}}
+\label{eq:B2sdot}
+\end{equation}
+\begin{equation}
+\boxed{V_{B2}=\tfrac12(s_{x\theta}^2+s_y^2),\qquad
+\dot V_{B2}=s_{x\theta}\dot s_{x\theta}+s_y\dot s_y.}
+\label{eq:VB2}
+\end{equation}
+The leftover lateral sliding derivative contains the acceleration
+input $\dot\omega$ multiplied by $-\ex$, which vanishes on $\ex=0$.
+This must be considered when attempting a future reaching-law design.
+
+\subsubsection{Reaching law, $v$, $\dot\omega$, and stability}
 Write $\mu=\mu_{x\theta}$, $s_1=s_{x\theta}$,
 $s_2=s_y$.  Impose
 \begin{equation}
@@ -608,7 +532,42 @@ This proves reaching of the selected surfaces \emph{only}, and the
 $\ex=0$ singularity prevents extending the argument into a regular
 local full-pose stability proof about zero.
 
-\subsection{Case B3: coupled $(e_\theta,e_y)$, leftover $e_x$}
+\subsection{B3: couple $e_\theta,e_y$; leftover $e_x$}
+Choose $\mu_{\theta y}$ (radians per metre) and $c_x>0$:
+\begin{equation}
+\boxed{\begin{aligned}
+s_{\theta y}&=\et+\mu_{\theta y}\ey,\\
+s_x&=\dot\ex+c_x\ex
+=\vr\cos\et-v+\omega\ey+c_x\ex.
+\end{aligned}}
+\label{eq:B3s}
+\end{equation}
+Then
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{\theta y}&=H+\mu_{\theta y}Y\\
+&=\wref+\mu_{\theta y}\vr\sin\et
+-(1+\mu_{\theta y}\ex)\omega,\\
+\dot s_x&=\ddot\ex+c_x\dot\ex\\
+&=\dot\vr\cos\et-\vr\wref\sin\et
++2\vr\omega\sin\et-\dot v+\dot\omega\ey-\omega^2\ex\\
+&\quad+c_x(\vr\cos\et-v+\omega\ey).
+\end{aligned}}
+\label{eq:B3sdot}
+\end{equation}
+\begin{equation}
+\boxed{V_{B3}=\tfrac12(s_{\theta y}^2+s_x^2),\qquad
+\dot V_{B3}=s_{\theta y}\dot s_{\theta y}+s_x\dot s_x.}
+\label{eq:VB3}
+\end{equation}
+For forward $\vr>0$, the relation $s_{\theta y}=0$ provides
+an angular correction tied to $\ey$. Nevertheless, the full pose
+stability proof requires the actual reaching design and zero dynamics;
+the candidate $V_{B3}$ alone is insufficient. This configuration
+is \emph{not} the same as the repo's existing SMC-2s because its
+leftover surface includes $\dot e_x$.
+
+\subsubsection{Reaching law, $\omega$, $\dot v$, and stability}
 Write $\mu=\mu_{\theta y}$,
 $s_1=s_{\theta y}$ and $s_2=s_x$.  Require
 \begin{equation}
@@ -692,7 +651,51 @@ This is a \emph{local conditional internal-dynamics result}, not a
 global proof, and depends on bounded nonsingular $\omega$ and the
 feasible-reference assumptions.
 
-\subsection{Case C: one surface combining all three pose errors}
+\section{Case C: one algebraic surface coupling all three errors}
+Use the exact requested form:
+\begin{equation}
+\boxed{s_{xyz}=\ex+c_1\ey+c_2\et.}
+\label{eq:Cs}
+\end{equation}
+Its first derivative is
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{xyz}&=X+c_1Y+c_2H\\
+&=\vr(\cos\et+c_1\sin\et)+c_2\wref-v
+ +(\ey-c_1\ex-c_2)\omega.
+\end{aligned}}
+\label{eq:Csdot}
+\end{equation}
+If the intended coefficients from the earlier one-surface study are
+$c_1=\lambda^2$, $c_2=2\lambda$, this becomes
+\begin{equation}
+\boxed{\begin{aligned}
+s_{xyz}&=\ex+\lambda^2\ey+2\lambda\et,\\
+\dot s_{xyz}&=\vr(\cos\et+\lambda^2\sin\et)
++2\lambda\wref-v
++(\ey-\lambda^2\ex-2\lambda)\omega.
+\end{aligned}}
+\label{eq:Clambda}
+\end{equation}
+\textbf{Units:} $c_1$ is dimensionless and $c_2$ has units of
+length per radian if $s_{xyz}$ is measured in length. Setting
+$c_1=\lambda^2,c_2=2\lambda$ literally requires appropriate
+nondimensionalization or separate dimensional scaling. It is often
+cleaner to define $\bar e_x=\ex/L_0$, $\bar e_y=\ey/L_0$ and use
+$\bar s=\bar e_x+\lambda^2\bar e_y+2\lambda\et$, with $L_0>0$.
+
+\begin{equation}
+\boxed{V_C=\tfrac12 s_{xyz}^2,\qquad
+\dot V_C=s_{xyz}\dot s_{xyz}.}
+\label{eq:VC}
+\end{equation}
+A single equation for $\dot s_{xyz}$ does not independently
+specify both velocity inputs $v,\omega$. Moreover, $s_{xyz}=0$
+defines only one linear condition on three pose errors: two internal
+error coordinates remain free. Even if $s_{xyz}\to0$, full pose
+convergence is not established without additional arguments.
+
+\subsection{Reaching law, family of input commands, and stability}
 Let $s=s_{xyz}=\ex+c_1\ey+c_2\et$ and request
 \begin{equation}
 \boxed{\dot s=-\mathcal Q_C(s).}
@@ -727,7 +730,7 @@ Eq.~\eqref{eq:C-reach},
 But $s=0$ is a two-dimensional manifold of pose errors, so this
 alone does \emph{not} prove stabilization of the full robot pose.
 
-\subsection{Mathematical summary of what can and cannot be determined}
+\section{Summary: input solvability and singularities}
 \renewcommand{\arraystretch}{1.3}
 \begin{center}
 \begin{tabular}{@{}p{0.22\linewidth}p{0.34\linewidth}p{0.35\linewidth}@{}}
@@ -759,7 +762,15 @@ their first derivatives, their direct velocity reaching laws, and
 conditional Lyapunov inequalities.  These are distinct from the
 \emph{derivative-type} surfaces examined above.  The controllers in
 the repository are not modified by these mathematical notes.
-\subsection*{Existing full SMC-1s}
+\paragraph{Shared reaching functions.}
+For these two \emph{error-only} designs define
+\begin{equation}
+G_x(z):=k_xz+\eta_x\sat(z/\phi_x),\qquad
+G_s(z):=k_sz+\eta\sat(z/\phi),
+\end{equation}
+with positive $k_x,k_s,\phi_x,\phi$ and nonnegative switching
+gains.  
+\subsection{Existing full SMC-1s}
 \begin{equation}
 \boxed{s_{\rm 1s}=\et+\lambda_y\ey+\lambda_x\ex,}
 \end{equation}
@@ -774,7 +785,35 @@ The existing full SMC-1s also imposes a separate longitudinal reaching
 condition to obtain two input equations; $s_{\rm 1s}$ alone does not
 uniquely assign both velocity inputs.
 
-\subsection*{Existing full SMC-2s}
+
+\subsubsection{Reaching laws, $v$, $\omega$, and Lyapunov derivative}
+The implementation imposes both the longitudinal reaching condition
+and a second reaching condition for the composite surface:
+\begin{equation}
+\boxed{\dot\ex=-G_x(\ex),\qquad
+\dot s_{\rm 1s}=-G_s(s_{\rm 1s}).}
+\end{equation}
+Let $D=1+\lambda_y\ex$. Where $D\ne0$, solving the two
+reaching equations for the velocity commands gives
+\begin{equation}
+\boxed{\begin{aligned}
+\omega_{\rm 1s}&=
+\frac{\wref+\lambda_y\vr\sin\et-\lambda_xG_x(\ex)
+      +G_s(s_{\rm 1s})}{D},\\
+v_{\rm 1s}&=\vr\cos\et+\ey\omega_{\rm 1s}+G_x(\ex).
+\end{aligned}}
+\label{eq:repo1-vel}
+\end{equation}
+The longitudinal condition is essential: the single composite surface
+alone is insufficient to determine two independent input commands.
+For $V_{\rm 1s}=\tfrac12(\ex^2+s_{\rm 1s}^2)$,
+\begin{equation}
+\boxed{\dot V_{\rm 1s}=-\ex G_x(\ex)
+-s_{\rm 1s}G_s(s_{\rm 1s})<0}
+\quad\text{for }(\ex,s_{\rm 1s})\ne0.
+\end{equation}
+
+\subsection{Existing full SMC-2s}
 \begin{equation}
 \boxed{s_{\rm 2s,1}=\ex,\qquad s_{\rm 2s,2}=\et+\lambda_y\ey,}
 \end{equation}
@@ -789,35 +828,14 @@ Unlike Case B3, its longitudinal surface is simply $e_x$,
 not $\dot e_x+c_xe_x$.
 
 
-\subsection*{Existing reaching laws and implemented $v,\omega$}
-For these two \emph{error-only} designs define
+
+\subsubsection{Reaching laws, $v$, $\omega$, and Lyapunov derivative}
+The implementation imposes
 \begin{equation}
-G_x(z):=k_xz+\eta_x\sat(z/\phi_x),\qquad
-G_s(z):=k_sz+\eta\sat(z/\phi),
+\boxed{\dot\ex=-G_x(\ex),\qquad
+\dot s_{\rm 2s,2}=-G_s(s_{\rm 2s,2}).}
 \end{equation}
-with positive $k_x,k_s,\phi_x,\phi$ and nonnegative switching
-gains.  The code imposes the two independent error-only reaching
-laws
-\begin{equation}
-\dot\ex=-G_x(\ex),\qquad
-\dot s_{\rm 1s}=-G_s(s_{\rm 1s})
-\quad\text{(full SMC-1s),}
-\end{equation}
-\begin{equation}
-\dot\ex=-G_x(\ex),\qquad
-\dot s_{\rm 2s,2}=-G_s(s_{\rm 2s,2})
-\quad\text{(full SMC-2s).}
-\end{equation}
-Let $D=1+\lambda_y\ex$.  For $D\ne0$, they give
-\begin{equation}
-\boxed{\begin{aligned}
-\omega_{\rm 1s}&=
-\frac{\wref+\lambda_y\vr\sin\et-\lambda_xG_x(\ex)
-      +G_s(s_{\rm 1s})}{D},\\
-v_{\rm 1s}&=\vr\cos\et+\ey\omega_{\rm 1s}+G_x(\ex),
-\end{aligned}}
-\label{eq:repo1-vel}
-\end{equation}
+For $D=1+\lambda_y\ex\ne0$, the direct velocity inputs are
 \begin{equation}
 \boxed{\begin{aligned}
 \omega_{\rm 2s}&=
@@ -826,20 +844,24 @@ v_{\rm 2s}&=\vr\cos\et+\ey\omega_{\rm 2s}+G_x(\ex).
 \end{aligned}}
 \label{eq:repo2-vel}
 \end{equation}
-The first design imposes a \emph{second reaching objective} on $e_x$
-although it names only one \emph{composite} sliding surface; this
-additional condition is essential for solving both inputs.  For
-$V=\tfrac12(\ex^2+s^2)$ with the active combined surface $s$,
+With $V_{\rm 2s}=\tfrac12(\ex^2+s_{\rm 2s,2}^2)$,
 \begin{equation}
-\boxed{\dot V=-\ex G_x(\ex)-sG_s(s)<0
-\quad\text{for }(\ex,s)\ne0,}
+\boxed{\dot V_{\rm 2s}=-\ex G_x(\ex)
+-s_{\rm 2s,2}G_s(s_{\rm 2s,2})<0}
+\quad\text{for }(\ex,s_{\rm 2s,2})\ne0.
 \end{equation}
-provided $D\ne0$, the ideal reference is feasible, and the
-unclamped control law is applied.  On $\ex=s=0$, both versions have
-$\et=-\lambda_y\ey$ and
-$\dot\ey=-\vr\sin(\lambda_y\ey)$; the remaining mode is locally
-stable for $\lambda_y>0$ and positive forward reference motion.
-Neither result automatically holds for the robot-dependent PP carrot.
+
+\subsubsection{Common interpretation of the implemented laws}
+Both strict Lyapunov inequalities assume $D\ne0$, a feasible
+reference trajectory, and that the unclamped control laws are applied.
+On $\ex=s=0$, both variants have $\et=-\lambda_y\ey$ and
+\begin{equation}
+\dot\ey=-\vr\sin(\lambda_y\ey).
+\end{equation}
+This remaining mode is locally attractive for $\lambda_y>0$ and
+uniformly positive forward reference speed. Neither reaching-law
+result automatically holds for the robot-dependent PP carrot.
+
 \section{Stability scope and modeling limitations}
 For each candidate, Eqs.~\eqref{eq:VA}, \eqref{eq:VB1},
 \eqref{eq:VB2}, \eqref{eq:VB3}, and \eqref{eq:VC} give the
@@ -864,7 +886,7 @@ apply to the lab's carrot only under an additional feasible-reference
 assumption or after rederiving the actual carrot-dependent dynamics.
 
 \paragraph{Scope of derived commands.}
-The expressions in Section~\ref{sec:controls} are derived from the
+The input reconstructions alongside each controller above are derived from the
 specified reaching laws without adding arbitrary control objectives.
 They are either algebraic velocity commands, differential laws whose
 solutions require integration and initial velocity conditions, or

@@ -159,7 +159,7 @@ not imply that geometric path tracking or all three pose errors converge.
 
 ## Mathematical derivations (LaTeX)
 
-The [sliding-surface derivations](docs/sliding_surface_derivations.tex) develop the
+The [sliding-surface derivations](docs/smc_math.tex) develop the
 robot-frame tracking errors through second order and analyze three single-error
 surfaces, three coupled-pair surfaces with a derivative condition on the remaining
 error, and one all-error coupled surface. They distinguish solvable velocity laws,
