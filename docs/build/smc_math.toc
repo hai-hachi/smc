@@ -1,0 +1,30 @@
+\contentsline {section}{\numberline {1}Model assumptions and tracking-error definitions}{2}{section.1}%
+\contentsline {paragraph}{Robot inputs.}{2}{section*.2}%
+\contentsline {section}{\numberline {2}First-order error model: $\dot {\mathbf e}$}{2}{section.2}%
+\contentsline {section}{\numberline {3}Second-order error model: $\ddot {\mathbf e}$}{3}{section.3}%
+\contentsline {subsection}{\numberline {3.1}Apply the product and chain rules}{3}{subsection.3.1}%
+\contentsline {section}{\numberline {4}Sliding-mode and Lyapunov notation}{3}{section.4}%
+\contentsline {section}{\numberline {5}Reaching-law convention and available inputs}{4}{section.5}%
+\contentsline {subsection}{\numberline {5.1}Reaching functions and Lyapunov interpretation}{4}{subsection.5.1}%
+\contentsline {paragraph}{Inputs and dynamic extension.}{4}{section*.3}%
+\contentsline {section}{\numberline {6}Case A: three individual derivative-type surfaces}{4}{section.6}%
+\contentsline {subsection}{\numberline {6.1}Reaching laws, input solvability, and stability}{5}{subsection.6.1}%
+\contentsline {section}{\numberline {7}Case B: two-error algebraic surface plus one leftover derivative surface}{5}{section.7}%
+\contentsline {subsection}{\numberline {7.1}B1: couple $e_x,e_y$; leftover $e_\theta $}{6}{subsection.7.1}%
+\contentsline {subsubsection}{\numberline {7.1.1}Reaching law, $v$, $\dot \omega $, and stability}{6}{subsubsection.7.1.1}%
+\contentsline {subsection}{\numberline {7.2}B2: couple $e_x,e_\theta $; leftover $e_y$}{7}{subsection.7.2}%
+\contentsline {subsubsection}{\numberline {7.2.1}Reaching law, $v$, $\dot \omega $, and stability}{7}{subsubsection.7.2.1}%
+\contentsline {subsection}{\numberline {7.3}B3: couple $e_\theta ,e_y$; leftover $e_x$}{8}{subsection.7.3}%
+\contentsline {subsubsection}{\numberline {7.3.1}Reaching law, $\omega $, $\dot v$, and stability}{8}{subsubsection.7.3.1}%
+\contentsline {section}{\numberline {8}Case C: one algebraic surface coupling all three errors}{9}{section.8}%
+\contentsline {subsection}{\numberline {8.1}Reaching law, family of input commands, and stability}{10}{subsection.8.1}%
+\contentsline {section}{\numberline {9}Summary: input solvability and singularities}{10}{section.9}%
+\contentsline {section}{\numberline {10}Reference: current full SMC-1s and SMC-2s in the repository}{10}{section.10}%
+\contentsline {paragraph}{Shared reaching functions.}{11}{section*.4}%
+\contentsline {subsection}{\numberline {10.1}Existing full SMC-1s}{11}{subsection.10.1}%
+\contentsline {subsubsection}{\numberline {10.1.1}Reaching laws, $v$, $\omega $, and Lyapunov derivative}{11}{subsubsection.10.1.1}%
+\contentsline {subsection}{\numberline {10.2}Existing full SMC-2s}{11}{subsection.10.2}%
+\contentsline {subsubsection}{\numberline {10.2.1}Reaching laws, $v$, $\omega $, and Lyapunov derivative}{11}{subsubsection.10.2.1}%
+\contentsline {subsubsection}{\numberline {10.2.2}Common interpretation of the implemented laws}{12}{subsubsection.10.2.2}%
+\contentsline {section}{\numberline {11}Stability scope and modeling limitations}{12}{section.11}%
+\contentsline {paragraph}{Scope of derived commands.}{12}{section*.5}%
