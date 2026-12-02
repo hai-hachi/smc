@@ -96,8 +96,8 @@ The $3\times2$ input matrix has rank two. It does not allow three
 independent instantaneous error derivatives to be prescribed.
 
 In the following calculations, derivatives are always written explicitly
-as $\dot e_x$, $\dot e_y$, and $\dot e_\theta$; no auxiliary
-$\dot\ex,\dot\ey,\dot\et$ notation is introduced.
+as $\dot e_x$, $\dot e_y$, and $\dot e_\theta$, without
+introducing separate symbols for those derivatives.
 
 \section{Second-order error model: $\ddot{\mathbf e}$}
 \subsection{Apply the product and chain rules}
@@ -966,9 +966,7 @@ feasible-reference assumptions.
 
 
 \subsubsection*{Fully expanded saturation, $\omega$, $\dot\omega$ and $\dot v$}
-Let $\mu=\mu_{\theta y}$, $D=1+\mu\ex$, and denote
-$Z_x=\vr\cos\et-v+\omega\ey+c_x\ex$ for the lengthier
-longitudinal derivative-type surface ($Z_x=s_x$).  The full reaching
+Let $\mu=\mu_{\theta y}$ and $D=1+\mu\ex$.  The full reaching
 laws are
 \begin{equation}
 \boxed{\begin{aligned}
@@ -1030,7 +1028,7 @@ This feedback requires $D\ne0$; its conditional Lyapunov rate is
 \dot V_{B3}={}&-k_{\theta y}(\et+\mu\ey)^2
 -\eta_{\theta y}(\et+\mu\ey)
 \sat\!\left(\frac{\et+\mu\ey}{\phi_{\theta y}}\right)\\
-&-k_{sx}Z_x^2-\eta_{sx}Z_x\sat\!\left(\frac{Z_x}{\phi_{sx}}\right).
+&-k_{sx}s_x^2-\eta_{sx}s_x\sat\!\left(\frac{s_x}{\phi_{sx}}\right).
 \end{aligned}
 \label{eq:B3-full-V}
 \end{equation}
