@@ -1,6 +1,6 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[margin=24mm]{geometry}
-\usepackage{amsmath,amssymb,mathtools,booktabs,array}
+\usepackage{amsmath,amssymb,mathtools,booktabs,array,longtable,pdflscape}
 \usepackage[T1]{fontenc}
 \usepackage[hidelinks,bookmarks=false]{hyperref}
 \allowdisplaybreaks[2]
@@ -95,15 +95,9 @@ In matrix form,
 The $3\times2$ input matrix has rank two. It does not allow three
 independent instantaneous error derivatives to be prescribed.
 
-For compactness in later equations, define
-\begin{equation}
-\boxed{\begin{aligned}
-X &:=\dot\ex=\vr\cos\et-v+\omega\ey,\\
-Y &:=\dot\ey=\vr\sin\et-\omega\ex,\\
-H &:=\dot\et=\wref-\omega.
-\end{aligned}}
-\label{eq:XYH}
-\end{equation}
+In the following calculations, derivatives are always written explicitly
+as $\dot e_x$, $\dot e_y$, and $\dot e_\theta$; no auxiliary
+$\dot\ex,\dot\ey,\dot\et$ notation is introduced.
 
 \section{Second-order error model: $\ddot{\mathbf e}$}
 \subsection{Apply the product and chain rules}
@@ -260,14 +254,66 @@ kinematic feedback law (Section~\ref{sec:term-dynamic-extension}).
 A controller that substitutes $s=0$ directly
 is an \emph{on-manifold equivalent control}, not a reaching controller.
 
+
+\subsection{Integrating saturated reaching laws into velocity commands}
+\label{sec:integrated-reaching}
+Every derivative-type design below will recover its commanded velocities,
+not merely display $\dot v$ or $\dot\omega$. Fix an initial time $t_0$
+and let $s_i(t_0)=s_{i0}$. For $k_i>0$, $\eta_i\ge0$ and
+$\phi_i>0$, the exactly integrated reaching equation
+$\dot s_i=-\mathcal Q_i(s_i)$ has a closed-form solution.
+Define
+\begin{equation}
+\beta_i:=k_i+\frac{\eta_i}{\phi_i},\qquad
+\sigma_i:=\operatorname{sgn}(s_{i0}),\qquad
+\Delta t:=t-t_0.
+\label{eq:integrated-constants}
+\end{equation}
+For an initial condition outside the boundary layer, define the
+entry time (measured from $t_0$)
+\begin{equation}
+\boxed{T_{bi}=\frac{1}{k_i}\ln\!\left(
+\frac{|s_{i0}|+\eta_i/k_i}{\phi_i+\eta_i/k_i}\right),
+\qquad |s_{i0}|>\phi_i.}
+\label{eq:reach-entry-time}
+\end{equation}
+The solution $r_i(t):=s_i(t)$ is
+\begin{equation}
+\boxed{r_i(t)=\begin{cases}
+s_{i0}e^{-\beta_i\Delta t},
+ &|s_{i0}|\le\phi_i,\\[2pt]
+\sigma_i\!\left[(|s_{i0}|+\eta_i/k_i)e^{-k_i\Delta t}
+ -\eta_i/k_i\right],
+ &|s_{i0}|>\phi_i,\ 0\le\Delta t<T_{bi},\\[3pt]
+\sigma_i\phi_i e^{-\beta_i(\Delta t-T_{bi})},
+ &|s_{i0}|>\phi_i,\ \Delta t\ge T_{bi}.
+\end{cases}}
+\label{eq:integrated-surface-solution}
+\end{equation}
+In particular,
+\begin{equation}
+\boxed{r_i(t)=s_{i0}-\int_{t_0}^t
+\left[k_i r_i(\tau)+\eta_i\sat\!\left(
+\frac{r_i(\tau)}{\phi_i}\right)\right]\dd\tau.}
+\label{eq:reaching-integral}
+\end{equation}
+Thus a velocity hidden inside a derivative-type surface can be
+\emph{reconstructed algebraically from the integrated reaching state}
+$r_i(t)$. This is equivalent to integrating its commanded acceleration
+on a regular solution with consistent initial conditions. It does not
+remove input singularities, overdetermination, actuator limits, or
+tracking errors between commanded and actual wheel velocities.
+All instances of $r_i$ below use Eq.~\eqref{eq:integrated-surface-solution}
+with the gains and initial value of the corresponding sliding variable.
+
 \section{Case A: three individual derivative-type surfaces}
 For each of the three pose errors choose the familiar form
 $s_i=\dot e_i+c_i e_i$, where $c_i>0$:
 \begin{equation}
 \boxed{\begin{aligned}
-s_x&=\dot\ex+c_x\ex=X+c_x\ex,\\
-s_y&=\dot\ey+c_y\ey=Y+c_y\ey,\\
-s_\theta&=\dot\et+c_\theta\et=H+c_\theta\et.
+s_x&=\dot\ex+c_x\ex,\\
+s_y&=\dot\ey+c_y\ey,\\
+s_\theta&=\dot\et+c_\theta\et.
 \end{aligned}}
 \label{eq:three-s}
 \end{equation}
@@ -284,11 +330,11 @@ Differentiate each sliding variable:
 \begin{equation}
 \boxed{\begin{aligned}
 \dot s_x&=\ddot\ex+c_x\dot\ex
-=F_x-\dot v+\ey\dot\omega+c_x X,\\
+=F_x-\dot v+\ey\dot\omega+c_x \dot\ex,\\
 \dot s_y&=\ddot\ey+c_y\dot\ey
-=F_y-\ex\dot\omega+c_y Y,\\
+=F_y-\ex\dot\omega+c_y \dot\ey,\\
 \dot s_\theta&=\ddot\et+c_\theta\dot\et
-=\dot\wref-\dot\omega+c_\theta H.
+=\dot\wref-\dot\omega+c_\theta \dot\et.
 \end{aligned}}
 \label{eq:three-sdot}
 \end{equation}
@@ -320,13 +366,13 @@ $\dot s_i=-\mathcal Q_i(s_i)$ gives
 -\ex\dot\omega
   &=-F_y-c_yY-\mathcal Q_y(s_y),\\
 -\dot\omega
-  &=-\dot\wref-c_\theta H-\mathcal Q_\theta(s_\theta).
+  &=-\dot\wref-c_\theta \dot\et-\mathcal Q_\theta(s_\theta).
 \end{aligned}}
 \label{eq:A-three-reach}
 \end{equation}
 From the heading reaching law,
 \begin{equation}
-\boxed{\dot\omega=\dot\wref+c_\theta H
+\boxed{\dot\omega=\dot\wref+c_\theta \dot\et
                     +\mathcal Q_\theta(s_\theta).}
 \label{eq:A-omega-dot}
 \end{equation}
@@ -339,7 +385,7 @@ Then from the longitudinal reaching law,
 But the lateral reaching law \emph{also} demands
 \begin{equation}
 \boxed{F_y+c_yY+\mathcal Q_y(s_y)
--\ex\left[\dot\wref+c_\theta H
+-\ex\left[\dot\wref+c_\theta \dot\et
 +\mathcal Q_\theta(s_\theta)\right]=0.}
 \label{eq:A-incompatibility}
 \end{equation}
@@ -412,6 +458,35 @@ The third equation \emph{cannot in general} be imposed simultaneously:
 Because this compatibility equation normally fails, three negative
 terms in $\dot V_A$ cannot be asserted for arbitrary initial states.
 
+
+\subsubsection*{Integrated $v(t)$ and $\omega(t)$ for the feasible two-law subset}
+Enforce only the $s_x$ and $s_\theta$ reaching equations; the $s_y$
+reaching equation remains an additional compatibility requirement.
+Integrating the heading and longitudinal laws from $t_0$ gives
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)&=\omega(t_0)+\int_{t_0}^t
+[\dot\wref+c_\theta\dot\et+\mathcal Q_\theta(s_\theta)]\dd\tau,\\
+v(t)&=v(t_0)+\int_{t_0}^t
+[F_x+\ey\dot\omega+c_x\dot\ex+\mathcal Q_x(s_x)]\dd\tau.
+\end{aligned}}
+\label{eq:A-integrated-inputs}
+\end{equation}
+Using the original surface identities and the integrated reaching states
+$r_x(t),r_\theta(t)$ yields the \emph{explicit reconstructions}
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)&=\wref(t)+c_\theta\et(t)-r_\theta(t),\\
+v(t)&=\vr(t)\cos\et(t)+\ey(t)\omega(t)
++c_x\ex(t)-r_x(t).
+\end{aligned}}
+\label{eq:A-reconstructed-velocities}
+\end{equation}
+These equalities use $s_x(t_0)$ and $s_\theta(t_0)$ computed from
+actual initial commands. They \emph{do not} implement the third law
+for $s_y$ unless the compatibility equation
+\eqref{eq:A-full-compatibility} also holds.
+
 \section{Case B: two-error algebraic surface plus one leftover derivative surface}
 Here the paired sliding surface is \emph{exactly} a linear combination
 of two pose errors, $s_{ij}=e_i+c_{ij}e_j$. It is \textbf{not}
@@ -431,7 +506,7 @@ s_\theta&=\dot\et+c_\theta\et
 Direct differentiation gives
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{xy}&=X+\mu_{xy}Y\\
+\dot s_{xy}&=\dot\ex+\mu_{xy}\dot\ey\\
 &=\vr(\cos\et+\mu_{xy}\sin\et)-v
 +\omega(\ey-\mu_{xy}\ex),\\
 \dot s_\theta&=\ddot\et+c_\theta\dot\et
@@ -549,6 +624,40 @@ The exact conditional Lyapunov derivative expands to
 \label{eq:B1-full-V}
 \end{equation}
 
+
+\subsubsection*{Integrated angular command $\omega(t)$}
+For $s_\theta=\wref-\omega+c_\theta\et$, integrating its reaching
+law is an initial-value problem:
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)=\omega(t_0)+\int_{t_0}^t
+\bigg[&\dot\wref(\tau)
++c_\theta(\wref(\tau)-\omega(\tau))\\
+&+k_{s\theta}s_\theta(\tau)
++\eta_{s\theta}\sat\!\left(
+\frac{s_\theta(\tau)}{\phi_{s\theta}}\right)
+\bigg]\dd\tau.
+\end{aligned}}
+\label{eq:B1-omega-integrated}
+\end{equation}
+The exact same velocity is available without evaluating that
+implicit integral numerically: compute the scalar reaching solution
+$r_\theta(t)$ from Eq.~\eqref{eq:integrated-surface-solution} and
+rearrange the definition of $s_\theta$:
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)&=\wref(t)+c_\theta\et(t)-r_\theta(t),\\
+v(t)&=\vr(t)(\cos\et(t)+\mu\sin\et(t))\\
+&\quad +(\ey(t)-\mu\ex(t))\omega(t)
++\mathcal Q_{xy}(s_{xy}(t)).
+\end{aligned}}
+\label{eq:B1-reconstructed-velocities}
+\end{equation}
+This \emph{velocity reconstruction} is consistent with
+Eq.~\eqref{eq:B1-full-inputs}, assuming the same initial angular
+command and exact ideal reaching dynamics. It is different from the
+\emph{on-manifold} $\omega_{\rm eq}$, which uses $r_\theta=0$.
+
 \subsection{B2: couple $e_x,e_\theta$; leftover $e_y$}
 Select $\mu_{x\theta}$ (units of length per radian if the angular
 error is treated in radians) and $c_y>0$:
@@ -563,7 +672,7 @@ s_y&=\dot\ey+c_y\ey
 Differentiation gives
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{x\theta}&=X+\mu_{x\theta}H\\
+\dot s_{x\theta}&=\dot\ex+\mu_{x\theta}\dot\et\\
 &=\vr\cos\et+\mu_{x\theta}\wref-v
 +\omega(\ey-\mu_{x\theta}),\\
 \dot s_y&=\ddot\ey+c_y\dot\ey\\
@@ -705,6 +814,32 @@ rate, where the dynamic extension exists, is
 \label{eq:B2-full-V}
 \end{equation}
 
+
+\subsubsection*{Integrated angular command $\omega(t)$ and singular reconstruction}
+On any interval where $\ex(\tau)\ne0$, integrate the angular
+acceleration from Eq.~\eqref{eq:B2-full-wdot}:
+\begin{equation}
+\boxed{\omega(t)=\omega(t_0)+\int_{t_0}^t
+\frac{F_y+c_y\dot\ey+\mathcal Q_y(s_y)}{\ex}(\tau)\,\dd\tau.}
+\label{eq:B2-omega-integrated}
+\end{equation}
+The corresponding exactly integrated reaching state $r_y(t)$ also
+gives an algebraic reconstruction from the surface definition:
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)&=\frac{\vr(t)\sin\et(t)+c_y\ey(t)-r_y(t)}{\ex(t)},
+\quad\ex(t)\ne0,\\
+v(t)&=\vr(t)\cos\et(t)+\mu\wref(t)
+ +(\ey(t)-\mu)\omega(t)
+ +\mathcal Q_{x\theta}(s_{x\theta}(t)).
+\end{aligned}}
+\label{eq:B2-reconstructed-velocities}
+\end{equation}
+The singularity at $\ex=0$ remains, including at the desired origin.
+The integral and reconstruction agree only when initialized
+consistently and on nonsingular trajectories; neither yields a
+regular command through $\ex=0$ in the general case.
+
 \subsection{B3: couple $e_\theta,e_y$; leftover $e_x$}
 Choose $\mu_{\theta y}$ (radians per metre) and $c_x>0$:
 \begin{equation}
@@ -718,7 +853,7 @@ s_x&=\dot\ex+c_x\ex
 Then
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{\theta y}&=H+\mu_{\theta y}Y\\
+\dot s_{\theta y}&=\dot\et+\mu_{\theta y}\dot\ey\\
 &=\wref+\mu_{\theta y}\vr\sin\et
 -(1+\mu_{\theta y}\ex)\omega,\\
 \dot s_x&=\ddot\ex+c_x\dot\ex\\
@@ -779,10 +914,10 @@ the quotient rule (Section~\ref{sec:term-quotient-rule}) gives,
 \emph{almost everywhere},
 \begin{equation}
 \boxed{\dot\omega=\frac{1}{D}\left[
-\dot\wref+\mu\big(\dot\vr\sin\et+\vr\cos\et\,H\big)
+\dot\wref+\mu\big(\dot\vr\sin\et+\vr\cos\et\,\dot\et\big)
 -\mathcal Q_{\theta y}'(s_{\theta y})
              \mathcal Q_{\theta y}(s_{\theta y})
--\mu\omega X\right].}
+-\mu\omega \dot\ex\right].}
 \label{eq:B3-wdot-explicit}
 \end{equation}
 For continuous saturation,
@@ -797,7 +932,7 @@ k_i,&|z|>\phi_i,
 with one-sided derivatives at $|z|=\phi_i$.
 Equation~\eqref{eq:B3-vdot}, using
 Eq.~\eqref{eq:B3-wdot-explicit} and
-$X=\vr\cos\et-v+\ey\omega$, is an explicit (piecewise smooth)
+$\dot\ex=\vr\cos\et-v+\ey\omega$, is an explicit (piecewise smooth)
 first-order ODE for $v$.  It is \emph{not} an algebraic formula for
 $v$ derived solely from the reaching laws.  When \emph{both}
 surfaces have reached zero, the equivalent velocities reduce to
@@ -816,7 +951,7 @@ For $D\ne0$ and ideal integration,
 \end{equation}
 To check the remaining physical error, set both surfaces to zero:
 \begin{equation}
-\et=-\mu\ey,\qquad X=-c_x\ex,
+\et=-\mu\ey,\qquad \dot\ex=-c_x\ex,
 \qquad\dot\ey=-\vr\sin(\mu\ey)-\omega\ex.
 \label{eq:B3-internal}
 \end{equation}
@@ -862,8 +997,7 @@ k_{\theta y},&|z|>\phi_{\theta y}.
 \end{cases}
 \label{eq:B3-full-gamma}
 \end{equation}
-Then, almost everywhere away from the two layer boundaries,
-\begin{equation}
+Then, almost everywhere away from the two layer boundaries,\begin{equation}
 \boxed{\begin{aligned}
 \dot\omega=\frac{1}{D}\Bigg[&\dot\wref
 +\mu\big(\dot\vr\sin\et
@@ -889,7 +1023,7 @@ The second reaching law determines \emph{linear acceleration}:
 \end{equation}
 Here $F_x$ is the \emph{fully defined} expression in
 Eq.~\eqref{eq:F}; $\dot\omega$ comes from Eq.~\eqref{eq:B3-full-wdot}.
-Integrate $\dot v$ with a specified $v(0)$ to obtain $v$.
+Integrate $\dot v$ with a specified initial value to obtain $v$; see Eq.~\eqref{eq:B3-v-integrated} and its direct reconstruction in Eq.~\eqref{eq:B3-reconstructed-velocities}.
 This feedback requires $D\ne0$; its conditional Lyapunov rate is
 \begin{equation}
 \begin{aligned}
@@ -901,6 +1035,47 @@ This feedback requires $D\ne0$; its conditional Lyapunov rate is
 \label{eq:B3-full-V}
 \end{equation}
 
+
+\subsubsection*{Integrated linear command $v(t)$}
+The derivative-type surface $s_x=\dot\ex+c_x\ex$ implies that
+$\dot v$ in Eq.~\eqref{eq:B3-full-vdot} is to be integrated:
+\begin{equation}
+\boxed{v(t)=v(t_0)+\int_{t_0}^t
+\big[F_x+\ey\dot\omega+c_x\dot\ex+
+\mathcal Q_x(s_x)\big](\tau)\,\dd\tau.}
+\label{eq:B3-v-integrated}
+\end{equation}
+If differentiating $\omega$ inside that integral is undesirable,
+use integration by parts,
+$\int_{t_0}^t\ey\dot\omega\,\dd\tau
+=[\ey\omega]_{t_0}^t-\int_{t_0}^t\omega\dot\ey\,\dd\tau$,
+and insert $\dot\ey=\vr\sin\et-\omega\ex$. Then
+\begin{equation}
+\boxed{\begin{aligned}
+v(t)={}&v(t_0)+[\ey\omega]_{t_0}^{t}
++c_x[\ex]_{t_0}^{t}\\
+&+\int_{t_0}^t\Big[
+\dot\vr\cos\et+\vr(\omega-\wref)\sin\et
++\mathcal Q_x(s_x)\Big](\tau)\,\dd\tau.
+\end{aligned}}
+\label{eq:B3-v-integrated-no-wdot}
+\end{equation}
+Finally, integrating $\dot s_x=-\mathcal Q_x(s_x)$ yields $r_x(t)$,
+and the surface definition reconstructs $v$ directly as
+\begin{equation}
+\boxed{\begin{aligned}
+\omega(t)&=\frac{\wref(t)+\mu\vr(t)\sin\et(t)
++\mathcal Q_{\theta y}(s_{\theta y}(t))}
+{1+\mu\ex(t)},\\
+v(t)&=\vr(t)\cos\et(t)+\ey(t)\omega(t)
++c_x\ex(t)-r_x(t).
+\end{aligned}}
+\label{eq:B3-reconstructed-velocities}
+\end{equation}
+All three representations of $v(t)$ agree for consistent initial
+conditions and exact, nonsingular reaching dynamics. None requires
+numerically differentiating the measured angular velocity.
+
 \section{Case C: one algebraic surface coupling all three errors}
 Use the exact requested form:
 \begin{equation}
@@ -910,7 +1085,7 @@ Use the exact requested form:
 Its first derivative is
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{xyz}&=X+c_1Y+c_2H\\
+\dot s_{xyz}&=\dot\ex+c_1\dot\ey+c_2\dot\et\\
 &=\vr(\cos\et+c_1\sin\et)+c_2\wref-v
  +(\ey-c_1\ex-c_2)\omega.
 \end{aligned}}
@@ -997,7 +1172,8 @@ pair, of direct velocity commands
 \boxed{\begin{aligned}
 v={}&\vr(\cos\et+c_1\sin\et)+c_2\wref
 +(\ey-c_1\ex-c_2)\omega\\
-&+k_C(\ex+c_1\ey+c_2\et)\\&+\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).
+&+k_C(\ex+c_1\ey+c_2\et)\\
+&+\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).
 \end{aligned}}
 \label{eq:C-full-v}
 \end{equation}
@@ -1071,7 +1247,7 @@ gains.
 \end{equation}
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{\rm 1s}&=H+\lambda_yY+\lambda_xX\\
+\dot s_{\rm 1s}&=\dot\et+\lambda_yY+\lambda_xX\\
 &=\wref+\lambda_y\vr\sin\et+\lambda_x\vr\cos\et
 -\lambda_x v+(\lambda_x\ey-\lambda_y\ex-1)\omega.
 \end{aligned}}
@@ -1122,7 +1298,7 @@ The two \emph{actual} reaching equations in the code are
 The corresponding \emph{unclamped} direct velocity inputs are
 \begin{equation}
 \boxed{\begin{aligned}
-\omega_{\rm 1s}={1\over 1+\lambda_y\ex}\Bigg[&\wref
+\omega_{\rm 1s}=\frac{1}{1+\lambda_y\ex}\Bigg[&\wref
 +\lambda_y\vr\sin\et
 -\lambda_x k_x\ex
 -\lambda_x\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right)\\
@@ -1152,8 +1328,8 @@ conditional Lyapunov rate is
 \end{equation}
 \begin{equation}
 \boxed{\begin{aligned}
-\dot s_{\rm 2s,1}&=X=\vr\cos\et-v+\omega\ey,\\
-\dot s_{\rm 2s,2}&=H+\lambda_yY
+\dot s_{\rm 2s,1}&=\dot\ex=\vr\cos\et-v+\omega\ey,\\
+\dot s_{\rm 2s,2}&=\dot\et+\lambda_yY
 =\wref+\lambda_y\vr\sin\et-(1+\lambda_y\ex)\omega.
 \end{aligned}}
 \end{equation}
@@ -1198,7 +1374,7 @@ The two \emph{actual} reaching equations in the code are
 Solving these equations yields the \emph{unclamped} inputs
 \begin{equation}
 \boxed{\begin{aligned}
-\omega_{\rm 2s}={1\over1+\lambda_y\ex}\Bigg[&\wref
+\omega_{\rm 2s}=\frac{1}{1+\lambda_y\ex}\Bigg[&\wref
 +\lambda_y\vr\sin\et
 +k_s(\et+\lambda_y\ey)\\
 &+\eta\sat\!\left(\frac{\et+\lambda_y\ey}{\phi}\right)\Bigg],\\[4pt]
@@ -1274,7 +1450,9 @@ the new virtual inputs.  At the command level,
 \end{gathered}}
 \label{eq:terms-dynamic-extension}
 \end{equation}
-The velocity commands are reconstructed by integration, for example
+The velocity commands are reconstructed by integration (and, for the
+chosen derivative-type surfaces, equivalently by the reaching-state
+formulas of Section~\ref{sec:integrated-reaching}), for example
 \begin{equation}
 \boxed{\begin{aligned}
 v_c(t)&=v_c(0)+\int_0^t a_c(\tau)\,\dd\tau,\\
@@ -1472,4 +1650,108 @@ solutions require integration and initial velocity conditions, or
 proofs of underdetermination/incompatibility.  None of the listed
 singularities, unregulated internal dynamics, or physical actuator
 limits is removed by the conditional inequalities for $\dot V$.
+
+
+\clearpage
+\begin{landscape}
+\section{Final comparison: sliding surfaces, velocities, and input derivatives}
+\label{sec:final-comparison}
+The table gives \emph{all seven controller configurations} in a common
+notation. Define $\mathcal Q_i(s_i)=k_is_i+\eta_i\sat(s_i/\phi_i)$,
+$r_i(t)$ by Eq.~\eqref{eq:integrated-surface-solution},
+$D=1+\mu\ex$, and $D_y=1+\lambda_y\ex$.
+Use $\mu=\mu_{xy}$, $\mu_{x\theta}$, or $\mu_{\theta y}$ in the
+corresponding row; $F_x,F_y$ are defined in Eq.~\eqref{eq:F}.
+An entry marked ``none'' means \emph{no input derivative is required
+by that velocity-input design}, not that the commanded velocity is
+constant. Expressions are exact only under the regularity and
+feasible-reference assumptions used above.
+\begingroup\scriptsize
+\renewcommand{\arraystretch}{1.55}
+\begin{longtable}{@{}p{0.095\linewidth}p{0.175\linewidth}p{0.205\linewidth}p{0.205\linewidth}p{0.22\linewidth}@{}}
+\toprule
+\textbf{Controller} & \textbf{Sliding surfaces} &
+\textbf{Commanded $v(t)$} & \textbf{Commanded $\omega(t)$} &
+\textbf{Derived $\dot v,\dot\omega$ / limits}\\
+\midrule
+\endfirsthead
+\multicolumn{5}{l}{\emph{Final controller comparison (continued)}}\\
+\toprule
+\textbf{Controller} & \textbf{Sliding surfaces} &
+\textbf{Commanded $v(t)$} & \textbf{Commanded $\omega(t)$} &
+\textbf{Derived $\dot v,\dot\omega$ / limits}\\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+A: 3 singles
+& $s_x=\dot\ex+c_x\ex$\newline  $s_y=\dot\ey+c_y\ey$\newline  $s_\theta=\dot\et+c_\theta\et$
+& $\vr\cos\et+\ey\omega+c_x\ex-r_x(t)$
+& $\wref+c_\theta\et-r_\theta(t)$
+& $\dot\omega=\dot\wref+c_\theta\dot\et+\mathcal Q_\theta(s_\theta)$\newline 
+$\dot v=F_x+\ey\dot\omega+c_x\dot\ex+\mathcal Q_x(s_x)$\newline 
+\emph{Only 2 of 3 laws; $s_y$ needs compatibility.}\\
+\midrule
+B1: $x,y$ + $\theta$
+& $s_{xy}=\ex+\mu\ey$\newline 
+$s_\theta=\dot\et+c_\theta\et$
+& $\vr(\cos\et+\mu\sin\et)$\newline 
+$+(\ey-\mu\ex)\omega+\mathcal Q_{xy}(s_{xy})$
+& $\wref+c_\theta\et-r_\theta(t)$
+& $\dot\omega=\dot\wref+c_\theta\dot\et+\mathcal Q_\theta(s_\theta)$\newline 
+$\dot v$: not needed for reaching.\\
+\midrule
+B2: $x,\theta$ + $y$
+& $s_{x\theta}=\ex+\mu\et$\newline 
+$s_y=\dot\ey+c_y\ey$
+& $\vr\cos\et+\mu\wref$\newline 
+$+(\ey-\mu)\omega+\mathcal Q_{x\theta}(s_{x\theta})$
+& $\displaystyle\frac{\vr\sin\et+c_y\ey-r_y(t)}{\ex}$
+& $\displaystyle\dot\omega=\frac{F_y+c_y\dot\ey+\mathcal Q_y(s_y)}{\ex}$\newline 
+$\dot v$: not needed; \emph{singular $\ex=0$.}\\
+\midrule
+B3: $\theta,y$ + $x$
+& $s_{\theta y}=\et+\mu\ey$\newline 
+$s_x=\dot\ex+c_x\ex$
+& $\vr\cos\et+\ey\omega+c_x\ex-r_x(t)$
+& $\displaystyle\frac{\wref+\mu\vr\sin\et+\mathcal Q_{\theta y}(s_{\theta y})}{1+\mu\ex}$
+& $\dot v=F_x+\ey\dot\omega+c_x\dot\ex+\mathcal Q_x(s_x)$\newline 
+$\dot\omega$: total derivative of displayed $\omega$;\newline 
+\emph{singular $D=0$.}\\
+\midrule
+C: one surface
+& $s_C=\ex+c_1\ey+c_2\et$
+& $\vr(\cos\et+c_1\sin\et)$\newline 
+$+c_2\wref+(\ey-c_1\ex-c_2)\omega+\mathcal Q_C(s_C)$
+& \emph{Free input: not determined by one reaching equation.}
+& No input-derivative reaching law.\newline 
+\emph{A second control objective is required.}\\
+\midrule
+Full SMC-1s
+& $s=\et+\lambda_y\ey+\lambda_x\ex$\newline 
+plus $\dot\ex=-G_x(\ex)$
+& $\vr\cos\et+\ey\omega+G_x(\ex)$
+& $\displaystyle\frac{\wref+\lambda_y\vr\sin\et-\lambda_xG_x(\ex)+G_s(s)}{D_y}$
+& No input derivatives required.\newline 
+\emph{Singular $D_y=0$.}\\
+\midrule
+Full SMC-2s
+& $s_1=\ex$\newline  $s_2=\et+\lambda_y\ey$
+& $\vr\cos\et+\ey\omega+G_x(\ex)$
+& $\displaystyle\frac{\wref+\lambda_y\vr\sin\et+G_s(s_2)}{D_y}$
+& No input derivatives required.\newline 
+\emph{Singular $D_y=0$.}\newline 
+\end{longtable}
+\endgroup
+\smallskip
+\noindent\textbf{How to use the integrated forms:}
+For A, B1, B2, and B3, compute the initial derivative-type sliding
+variable from the initial \emph{actual} velocity, solve its scalar
+reaching dynamics $r_i(t)$, and reconstruct the desired velocity using
+this table. The associated acceleration integral appears immediately
+below that controller's derivation in the main text.  Command tracking,
+wheel limits, and singularities may prevent the ideal law from being
+realized; the table is not an actuator-level stability guarantee.
+\end{landscape}
+
 \end{document}
