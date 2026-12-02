@@ -4,7 +4,7 @@
 \usepackage{booktabs,array,longtable}
 \usepackage[T1]{fontenc}
 \usepackage[hidelinks]{hyperref}
-\usepackage{microtype}
+\usepackage[expansion=false]{microtype}
 \allowdisplaybreaks[2]
 \newcommand{\ex}{e_x}
 \newcommand{\ey}{e_y}
@@ -275,7 +275,8 @@ V_{hk}=\tfrac12(h^2+e_k^2),\qquad
 without limits}.  The remaining independent coordinate still needs
 separate analysis.
 
-\subsection{Pair $(e_x,e_y)$; leftover $e_\theta$}
+\subsection{Pair \texorpdfstring{$(e_x,e_y)$}{(ex, ey)}; leftover
+\texorpdfstring{$e_\theta$}{etheta}}
 Choose $a\neq0$ and $b\neq0$:
 \begin{equation}
 h_{xy}=a\ex+b\ey,\qquad
@@ -323,7 +324,8 @@ may stabilize or destabilize this internal mode depending on the signed
 curvature and coupling weights.  \textbf{Full pose convergence is not
 established.}
 
-\subsection{Pair $(e_x,e_\theta)$; leftover $e_y$}
+\subsection{Pair \texorpdfstring{$(e_x,e_\theta)$}{(ex, etheta)}; leftover
+\texorpdfstring{$e_y$}{ey}}
 Choose $a\ne0$ and $b\ne0$:
 \begin{equation}
 h_{x\theta}=a\ex+b\eheading,\qquad
@@ -367,7 +369,8 @@ $\ex=0$ is precisely the singular set near the desired origin.
 \textbf{There is no regular, general local full-pose stability proof
 from these expressions.}
 
-\subsection{Pair $(e_y,e_\theta)$; leftover $e_x$}
+\subsection{Pair \texorpdfstring{$(e_y,e_\theta)$}{(ey, etheta)}; leftover
+\texorpdfstring{$e_x$}{ex}}
 Choose $a\ne0$, $b\ne0$:
 \begin{equation}
 h_{y\theta}=a\ey+b\eheading,\qquad
@@ -549,7 +552,10 @@ from the supplied $(\vr,\wref)$ without additional robustness analysis.
 \section{Summary of mathematical solvability}
 \begin{center}
 \renewcommand{\arraystretch}{1.35}
-\begin{tabular}{@{}p{0.27\linewidth}p{0.22\linewidth}p{0.20\linewidth}p{0.21\linewidth}@{}}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.27\linewidth}
+>{\raggedright\arraybackslash}p{0.22\linewidth}
+>{\raggedright\arraybackslash}p{0.20\linewidth}
+>{\raggedright\arraybackslash}p{0.21\linewidth}@{}}
 \toprule
 Chosen derivative-type surfaces & Velocity constraints & Singular region & Full-pose conclusion \\
 \midrule
