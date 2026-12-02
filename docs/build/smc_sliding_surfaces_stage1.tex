@@ -11,22 +11,27 @@
 \newcommand{\wref}{\omega_R}
 \newcommand{\sat}{\operatorname{sat}}
 \newcommand{\dd}{\mathrm{d}}
-\title{Differential-Drive SMC Surface Catalogue\\\large Stage 1: error model, $s$, $\dot s$, and Lyapunov conditions}
+\title{Differential-Drive SMC Surface Catalogue\\\large Error dynamics, reaching laws, and input reconstruction}
 \author{SCROBOT / SMC mathematical notes}
 \date{2 December 2026}
 \begin{document}
 \maketitle
 \begin{abstract}
-This document derives the robot tracking errors through second order and
-catalogues the requested sliding-surface definitions, stopping strictly at
-the equations for $s$ and $\dot s$. It includes candidate Lyapunov functions
-and the requirements for a valid stability argument, but deliberately does
-\emph{not} solve for the velocity commands $v,\omega$. The seven requested
-configurations are (i) three derivative-type single-error surfaces, (ii)
-three possible two-error algebraic surfaces paired with a derivative-type
-surface for the leftover error, and (iii) one three-error algebraic surface.
-The already-implemented full SMC-1s and SMC-2s are also recorded separately
-for comparison.
+Mathematical catalogue of differential-drive tracking-error dynamics and
+sliding-mode designs.  The document derives $\mathbf e$, $\dot{\mathbf e}$,
+$\ddot{\mathbf e}$; lists all requested sliding variables and their
+first derivatives; then adds explicit reaching laws and derives the
+velocity commands $(v,\omega)$ \emph{where mathematically determined}.
+Three derivative-type individual surfaces overconstrain two inputs.
+The mixed algebraic/derivative surface pairs generally produce a
+\emph{dynamic feedback controller}: one velocity is computed directly,
+while the other follows an integrator driven by its derivative.
+The lone three-error surface leaves one control input free.  All
+solvability conditions, singularities, conditional Lyapunov arguments,
+and reduced-order limitations are stated, with existing full SMC-1s
+and SMC-2s recorded separately for comparison.  The model assumes a
+feasible reference trajectory; it is not a proof for the lab's moving
+robot-dependent Pure-Pursuit carrot or actuator-limited motion.
 \end{abstract}
 
 \section{Model assumptions and tracking-error definitions}
@@ -170,8 +175,9 @@ For $k_i>0$, this is strictly negative whenever $\mathbf s\ne0$.
 Eq.~\eqref{eq:reaching} must be established from the actual input
 matrix; stable sliding variables alone do not prove convergence of all
 three pose errors (the remaining \emph{zero dynamics} also matter).
-In this stage, the explicit calculations stop at $s$ and $\dot s$;
-no $v,\omega$ law is inferred from the hypothetical reaching equation.
+The control reconstruction for this reaching law is derived in the next
+section.  In particular, the derivatives of velocity-type surfaces involve
+$\dot v,\dot\omega$ and must not be confused with direct velocity inputs.
 
 \section{Case A: three individual derivative-type surfaces}
 For each of the three pose errors choose the familiar form
@@ -368,9 +374,391 @@ defines only one linear condition on three pose errors: two internal
 error coordinates remain free. Even if $s_{xyz}\to0$, full pose
 convergence is not established without additional arguments.
 
+
+\section{Reaching laws and reconstruction of $v,\omega$}
+\label{sec:controls}
+\subsection{A common reaching-law and Lyapunov convention}
+Define a reaching function for each surface independently:
+\begin{equation}
+\boxed{\mathcal Q_i(z):=k_i z+\eta_i\sat(z/\phi_i),\qquad
+k_i>0,\;\eta_i\ge0,\;\phi_i>0.}
+\label{eq:Qi}
+\end{equation}
+We request the \emph{actual differential equation}
+\begin{equation}
+\boxed{\dot s_i=-\mathcal Q_i(s_i).}
+\label{eq:reach-actual}
+\end{equation}
+When the required inputs exist and exactly implement this equation,
+\begin{equation}
+\begin{split}
+V&=\frac12\sum_i s_i^2,\\
+\dot V&=-\sum_i\left[k_i s_i^2+\eta_i s_i\sat(s_i/\phi_i)\right]
+<0\quad\text{for }\mathbf s\ne0.
+\end{split}
+\label{eq:V-conditional}
+\end{equation}
+Because the saturation function is continuous, the near-origin
+convergence from $k_i>0$ is asymptotic rather than ideal finite-time
+sign-switching reaching.  This inequality proves convergence of the
+\emph{sliding variables only}, not of all three position errors.
+
+\paragraph{Inputs and dynamic extension.}
+For the original unicycle, the command is $\mathbf u=(v,\omega)$.
+A surface $s=\dot e+ce$ itself contains a velocity command.
+Consequently, its reaching law $\dot s=-\mathcal Q(s)$ generally
+specifies an \emph{input derivative} ($\dot v$ and/or $\dot\omega$).
+An expression for $\dot\omega$ is not an algebraic command for
+$\omega$: to realize it, integrate
+\begin{equation}
+\omega(t)=\omega(0)+\int_0^t\dot\omega(\tau)\,\dd\tau,
+\label{eq:omega-integral}
+\end{equation}
+and likewise for $v$.  The augmented model must include this
+integrator state and a suitable initial velocity.  This is a valid
+\emph{dynamic-extension design} under ideal differentiation and
+integrator assumptions, but differs from an ordinary memoryless
+kinematic feedback law.  A controller that substitutes $s=0$ directly
+is an \emph{on-manifold equivalent control}, not a reaching controller.
+
+\subsection{Case A: three independent derivative-type surfaces}
+For brevity define the three requested reaching functions
+$\mathcal Q_x(s_x)$, $\mathcal Q_y(s_y)$,
+$\mathcal Q_\theta(s_\theta)$.  Substituting
+Eq.~\eqref{eq:three-sdot} into
+$\dot s_i=-\mathcal Q_i(s_i)$ gives
+\begin{equation}
+\boxed{\begin{aligned}
+-\dot v+\ey\dot\omega
+  &=-F_x-c_xX-\mathcal Q_x(s_x),\\
+-\ex\dot\omega
+  &=-F_y-c_yY-\mathcal Q_y(s_y),\\
+-\dot\omega
+  &=-\dot\wref-c_\theta H-\mathcal Q_\theta(s_\theta).
+\end{aligned}}
+\label{eq:A-three-reach}
+\end{equation}
+From the heading reaching law,
+\begin{equation}
+\boxed{\dot\omega=\dot\wref+c_\theta H
+                    +\mathcal Q_\theta(s_\theta).}
+\label{eq:A-omega-dot}
+\end{equation}
+Then from the longitudinal reaching law,
+\begin{equation}
+\boxed{\dot v=F_x+\ey\dot\omega+c_xX
+                     +\mathcal Q_x(s_x).}
+\label{eq:A-v-dot}
+\end{equation}
+But the lateral reaching law \emph{also} demands
+\begin{equation}
+\boxed{F_y+c_yY+\mathcal Q_y(s_y)
+-\ex\left[\dot\wref+c_\theta H
++\mathcal Q_\theta(s_\theta)\right]=0.}
+\label{eq:A-incompatibility}
+\end{equation}
+This is an additional state/reference compatibility equation; it
+cannot generally hold for arbitrary initial errors and trajectories.
+The $3\times2$ coefficient matrix for $(\dot v,\dot\omega)$ is
+$B(\mathbf e)$ of Eq.~\eqref{eq:affine}, with rank two.
+\textbf{Conclusion:} there is no general pair $v,\omega$ that
+implements \emph{all three independent reaching laws}.  Even if
+Eqs.~\eqref{eq:A-omega-dot}--\eqref{eq:A-v-dot} are integrated, the
+third law is not automatically satisfied, so
+Eq.~\eqref{eq:V-conditional} is \emph{not} a valid three-surface
+Lyapunov proof for arbitrary states.
+
+For comparison only, the three \emph{on-manifold} equations
+$s_x=s_y=s_\theta=0$ would produce
+\begin{equation}
+\boxed{\begin{gathered}
+\omega=\wref+c_\theta\et,\qquad
+v=\vr\cos\et+\ey\omega+c_x\ex,\\
+\vr\sin\et-\ex(\wref+c_\theta\et)+c_y\ey=0.
+\end{gathered}}
+\label{eq:A-on-surface}
+\end{equation}
+The last line again demonstrates the overconstraint.
+
+\subsection{Case B1: coupled $(e_x,e_y)$, leftover $e_\theta$}
+Write $\mu=\mu_{xy}$, $s_1=s_{xy}$, $s_2=s_\theta$,
+$\mathcal Q_1=\mathcal Q_{xy}$ and
+$\mathcal Q_2=\mathcal Q_{\theta}$.  The reaching laws are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{xy}&=-\mathcal Q_{xy}(s_{xy}),\\
+\dot s_\theta&=-\mathcal Q_\theta(s_\theta).
+\end{aligned}}
+\end{equation}
+From Eq.~\eqref{eq:B1sdot}, the \emph{first} reaching law yields
+an algebraic linear-velocity command:
+\begin{equation}
+\boxed{v=\vr(\cos\et+\mu\sin\et)
+ +(\ey-\mu\ex)\omega+\mathcal Q_{xy}(s_{xy}).}
+\label{eq:B1-v}
+\end{equation}
+The \emph{second} reaching law specifies the angular acceleration:
+\begin{equation}
+\boxed{\dot\omega=\dot\wref+c_\theta(\wref-\omega)
+ +\mathcal Q_\theta(s_\theta).}
+\label{eq:B1-wdot}
+\end{equation}
+Thus $\omega$ is obtained by integrating
+Eq.~\eqref{eq:B1-wdot}, \emph{not} by another direct algebraic
+velocity formula.  Eqs.~\eqref{eq:B1-v}--\eqref{eq:B1-wdot}
+form a nonsingular mixed algebraic/dynamic feedback law, assuming
+$\omega(0)$ is given and the reference is smooth.  If the derivative-type
+surface has \emph{already reached} $s_\theta=0$, its equivalent
+angular velocity is algebraic; if both surfaces have reached zero,
+\begin{equation}
+\boxed{\omega_{\rm eq}=\wref+c_\theta\et,\qquad
+v_{\rm eq}=\vr(\cos\et+\mu\sin\et)
+ +(\ey-\mu\ex)(\wref+c_\theta\et).}
+\label{eq:B1-on}
+\end{equation}
+These are manifold constraints, \emph{not} an implementation of
+reaching from $s_\theta(0)\ne0$.
+
+Its sliding-variable Lyapunov derivative is
+\begin{equation}
+\boxed{\dot V_{B1}=-s_{xy}\mathcal Q_{xy}(s_{xy})
+-s_\theta\mathcal Q_\theta(s_\theta)<0
+\quad\text{for }(s_{xy},s_\theta)\ne0.}
+\end{equation}
+There is still one independent internal pose error.  For example,
+on the ideal surfaces $s_{xy}=s_\theta=0$,
+\begin{equation}
+\ex=-\mu\ey,\quad
+\omega=\wref+c_\theta\et,\quad
+\dot\et=-c_\theta\et,\quad
+\boxed{\dot\ey=\vr\sin\et
+    +\mu(\wref+c_\theta\et)\ey.}
+\label{eq:B1-internal}
+\end{equation}
+On a straight reference $\wref=0$ and after $\et\to0$,
+the remaining $\ey$ is not forced to zero.  Thus negative
+$\dot V_{B1}$ does not prove complete pose tracking.
+
+\subsection{Case B2: coupled $(e_x,e_\theta)$, leftover $e_y$}
+Write $\mu=\mu_{x\theta}$, $s_1=s_{x\theta}$,
+$s_2=s_y$.  Impose
+\begin{equation}
+\boxed{\dot s_{x\theta}=-\mathcal Q_{x\theta}(s_{x\theta}),
+\qquad\dot s_y=-\mathcal Q_y(s_y).}
+\label{eq:B2-reach}
+\end{equation}
+The first law in Eq.~\eqref{eq:B2sdot} determines $v$:
+\begin{equation}
+\boxed{v=\vr\cos\et+\mu\wref
+ +(\ey-\mu)\omega+\mathcal Q_{x\theta}(s_{x\theta}).}
+\label{eq:B2-v}
+\end{equation}
+Using $s_y=\vr\sin\et-\ex\omega+c_y\ey$, the second law is
+\begin{equation}
+-\ex\dot\omega+F_y+c_yY
+=-\mathcal Q_y(s_y).
+\end{equation}
+\textbf{Only for $\ex\ne0$}, this determines
+\begin{equation}
+\boxed{\dot\omega=\frac{F_y+c_yY+\mathcal Q_y(s_y)}{\ex}.}
+\label{eq:B2-wdot-general}
+\end{equation}
+Substituting Eq.~\eqref{eq:B2-v} into $F_y$ to express the
+numerator directly in $\mathbf e,\omega,\vr,\wref$ gives
+\begin{equation}
+\begin{aligned}
+\widehat F_y:={}&\dot\vr\sin\et+\vr\wref\cos\et
+-\vr\omega\cos\et+\mu\omega\wref-\mu\omega^2\\
+&+\omega\mathcal Q_{x\theta}(s_{x\theta}),
+\end{aligned}
+\label{eq:B2-Fhat}
+\end{equation}
+so an explicit dynamic-extension law is
+\begin{equation}
+\boxed{\dot\omega=\frac{\widehat F_y
++c_y(\vr\sin\et-\omega\ex)
++\mathcal Q_y(s_y)}{\ex},\qquad\ex\ne0.}
+\label{eq:B2-wdot-explicit}
+\end{equation}
+Again, $\omega$ is found by integration of its differential
+command, while $v$ is provided by Eq.~\eqref{eq:B2-v}.
+The solution is \emph{singular at $\ex=0$}; the angular-acceleration
+coefficient disappears and the remaining $\dot s_y$ law becomes
+an algebraic compatibility requirement.  It is not generally
+satisfied by arbitrary states, so there is no regular general
+reconstruction through the desired origin.  On the ideal manifold
+$s_{x\theta}=s_y=0$, if $\ex\ne0$, the two equivalent velocity
+constraints are
+\begin{equation}
+\boxed{\omega_{\rm eq}=\frac{\vr\sin\et+c_y\ey}{\ex},\qquad
+v_{\rm eq}=\vr\cos\et+\mu\wref
++(\ey-\mu)\omega_{\rm eq}.}
+\label{eq:B2-on}
+\end{equation}
+Again these are \emph{on-manifold} equalities, not the reaching
+feedback and not a regular controller as $\ex\to0$.
+
+Where this feedback is defined and realized,
+\begin{equation}
+\boxed{\dot V_{B2}=-s_{x\theta}\mathcal Q_{x\theta}(s_{x\theta})
+-s_y\mathcal Q_y(s_y)<0
+\quad\text{for }(s_{x\theta},s_y)\ne0.}
+\end{equation}
+This proves reaching of the selected surfaces \emph{only}, and the
+$\ex=0$ singularity prevents extending the argument into a regular
+local full-pose stability proof about zero.
+
+\subsection{Case B3: coupled $(e_\theta,e_y)$, leftover $e_x$}
+Write $\mu=\mu_{\theta y}$,
+$s_1=s_{\theta y}$ and $s_2=s_x$.  Require
+\begin{equation}
+\boxed{\dot s_{\theta y}=-\mathcal Q_{\theta y}(s_{\theta y}),
+\qquad\dot s_x=-\mathcal Q_x(s_x).}
+\label{eq:B3-reach}
+\end{equation}
+Define $D:=1+\mu\ex$.  For \emph{$D\ne0$}, the first law
+immediately gives the \emph{angular velocity}:
+\begin{equation}
+\boxed{\omega=\frac{\wref+\mu\vr\sin\et
+                 +\mathcal Q_{\theta y}(s_{\theta y})}{D},
+\qquad D=1+\mu\ex\ne0.}
+\label{eq:B3-w}
+\end{equation}
+The remaining reaching law, using Eq.~\eqref{eq:B3sdot}, is
+\begin{equation}
+\boxed{\dot v=F_x+\ey\dot\omega+c_xX
+                       +\mathcal Q_x(s_x).}
+\label{eq:B3-vdot}
+\end{equation}
+Here $\dot\omega$ is the \emph{actual total time derivative}
+of the angular command~\eqref{eq:B3-w}; it is not a third free
+input.  Thus $v$ is a dynamic controller state determined by
+integration, with a specified initial $v(0)$.  To make the
+integrator law explicit, let
+\begin{equation}
+A:=\wref+\mu\vr\sin\et+\mathcal Q_{\theta y}(s_{\theta y}),
+\qquad\omega=A/D.
+\end{equation}
+As the first reaching law ensures
+$\dot s_{\theta y}=-\mathcal Q_{\theta y}(s_{\theta y})$,
+quotient differentiation gives, \emph{almost everywhere},
+\begin{equation}
+\boxed{\dot\omega=\frac{1}{D}\left[
+\dot\wref+\mu\big(\dot\vr\sin\et+\vr\cos\et\,H\big)
+-\mathcal Q_{\theta y}'(s_{\theta y})
+             \mathcal Q_{\theta y}(s_{\theta y})
+-\mu\omega X\right].}
+\label{eq:B3-wdot-explicit}
+\end{equation}
+For continuous saturation,
+\begin{equation}
+\mathcal Q_i'(z)=
+\begin{cases}
+k_i+\eta_i/\phi_i,&|z|<\phi_i,\\
+k_i,&|z|>\phi_i,
+\end{cases}
+\label{eq:Qprime}
+\end{equation}
+with one-sided derivatives at $|z|=\phi_i$.
+Equation~\eqref{eq:B3-vdot}, using
+Eq.~\eqref{eq:B3-wdot-explicit} and
+$X=\vr\cos\et-v+\ey\omega$, is an explicit (piecewise smooth)
+first-order ODE for $v$.  It is \emph{not} an algebraic formula for
+$v$ derived solely from the reaching laws.  When \emph{both}
+surfaces have reached zero, the equivalent velocities reduce to
+\begin{equation}
+\boxed{\omega_{\rm eq}=\frac{\wref+\mu\vr\sin\et}{1+\mu\ex},\qquad
+v_{\rm eq}=\vr\cos\et+\ey\omega_{\rm eq}+c_x\ex.}
+\label{eq:B3-on}
+\end{equation}
+These on-manifold formulas must not be used as proof that either
+surface is reached from off-manifold initial conditions.
+
+For $D\ne0$ and ideal integration,
+\begin{equation}
+\boxed{\dot V_{B3}=-s_{\theta y}\mathcal Q_{\theta y}(s_{\theta y})
+-s_x\mathcal Q_x(s_x)<0\quad\text{for }(s_{\theta y},s_x)\ne0.}
+\end{equation}
+To check the remaining physical error, set both surfaces to zero:
+\begin{equation}
+\et=-\mu\ey,\qquad X=-c_x\ex,
+\qquad\dot\ey=-\vr\sin(\mu\ey)-\omega\ex.
+\label{eq:B3-internal}
+\end{equation}
+Then $\ex$ decays exponentially on the manifold; for $\mu>0$
+and uniformly positive forward reference speed, the limiting
+lateral mode $\dot\ey=-\vr\sin(\mu\ey)$ is locally attractive.
+This is a \emph{local conditional internal-dynamics result}, not a
+global proof, and depends on bounded nonsingular $\omega$ and the
+feasible-reference assumptions.
+
+\subsection{Case C: one surface combining all three pose errors}
+Let $s=s_{xyz}=\ex+c_1\ey+c_2\et$ and request
+\begin{equation}
+\boxed{\dot s=-\mathcal Q_C(s).}
+\label{eq:C-reach}
+\end{equation}
+Because Eq.~\eqref{eq:Csdot} contains both velocity inputs,
+\begin{equation}
+\boxed{v=\vr(\cos\et+c_1\sin\et)+c_2\wref
+ +(\ey-c_1\ex-c_2)\omega+\mathcal Q_C(s).}
+\label{eq:C-v-family}
+\end{equation}
+This is a \emph{one-parameter family} of feasible commands indexed
+by a freely selected $\omega$.  One scalar reaching law cannot
+uniquely determine both $(v,\omega)$.  Choosing a second control
+objective, regularization, or an internal-dynamics stabilizer would
+be an \emph{additional design choice}, not a mathematical consequence
+of the stated single surface.  Accordingly, no particular $\omega$
+is invented in this catalogue.
+
+For the specifically requested $c_1=\lambda^2$, $c_2=2\lambda$,
+\begin{equation}
+\boxed{v=\vr(\cos\et+\lambda^2\sin\et)
+ +2\lambda\wref+(\ey-\lambda^2\ex-2\lambda)\omega
+ +\mathcal Q_C(\ex+\lambda^2\ey+2\lambda\et).}
+\label{eq:C-lambda-v}
+\end{equation}
+Whenever the chosen $\omega$ and resulting $v$ truly implement
+Eq.~\eqref{eq:C-reach},
+\begin{equation}
+\boxed{\dot V_C=-s\mathcal Q_C(s)<0\quad(s\ne0).}
+\end{equation}
+But $s=0$ is a two-dimensional manifold of pose errors, so this
+alone does \emph{not} prove stabilization of the full robot pose.
+
+\subsection{Mathematical summary of what can and cannot be determined}
+\renewcommand{\arraystretch}{1.3}
+\begin{center}
+\begin{tabular}{@{}p{0.22\linewidth}p{0.34\linewidth}p{0.35\linewidth}@{}}
+\toprule
+Surface selection & Reaching-law input reconstruction & Restrictions \\
+\midrule
+Three derivative singles
+& $\dot v,\dot\omega$ from two equations; third adds compatibility
+& No general solution for three independent reaching laws \\
+Coupled $(x,y)$, leftover $\dot e_\theta+c_\theta e_\theta$
+& $v$ algebraically; $\dot\omega$ dynamically; integrate to get $\omega$
+& Requires angular-velocity controller state; internal error need not vanish \\
+Coupled $(x,\theta)$, leftover $\dot e_y+c_ye_y$
+& $v$ algebraically; $\dot\omega$ dynamically; integrate to get $\omega$
+& Singular at $e_x=0$, including desired origin \\
+Coupled $(\theta,y)$, leftover $\dot e_x+c_xe_x$
+& $\omega$ algebraically; $\dot v$ dynamically; integrate to get $v$
+& Singular at $1+\mu_{\theta y}e_x=0$; forward motion needed for local lateral convergence \\
+One coupled three-error surface
+& $v$ in terms of free $\omega$ (or conversely)
+& One reaching equation cannot determine two inputs; two internal errors \\
+\bottomrule
+\end{tabular}
+\end{center}
+
 \section{Reference: current full SMC-1s and SMC-2s in the repository}
-This section records the \emph{already implemented} error-only surfaces
-and their derivatives; it does not repeat or modify their velocity laws.
+This section records the \emph{already implemented} error-only surfaces,
+their first derivatives, their direct velocity reaching laws, and
+conditional Lyapunov inequalities.  These are distinct from the
+\emph{derivative-type} surfaces examined above.  The controllers in
+the repository are not modified by these mathematical notes.
 \subsection*{Existing full SMC-1s}
 \begin{equation}
 \boxed{s_{\rm 1s}=\et+\lambda_y\ey+\lambda_x\ex,}
@@ -400,7 +788,59 @@ uniquely assign both velocity inputs.
 Unlike Case B3, its longitudinal surface is simply $e_x$,
 not $\dot e_x+c_xe_x$.
 
-\section{Stability scope and next stage}
+
+\subsection*{Existing reaching laws and implemented $v,\omega$}
+For these two \emph{error-only} designs define
+\begin{equation}
+G_x(z):=k_xz+\eta_x\sat(z/\phi_x),\qquad
+G_s(z):=k_sz+\eta\sat(z/\phi),
+\end{equation}
+with positive $k_x,k_s,\phi_x,\phi$ and nonnegative switching
+gains.  The code imposes the two independent error-only reaching
+laws
+\begin{equation}
+\dot\ex=-G_x(\ex),\qquad
+\dot s_{\rm 1s}=-G_s(s_{\rm 1s})
+\quad\text{(full SMC-1s),}
+\end{equation}
+\begin{equation}
+\dot\ex=-G_x(\ex),\qquad
+\dot s_{\rm 2s,2}=-G_s(s_{\rm 2s,2})
+\quad\text{(full SMC-2s).}
+\end{equation}
+Let $D=1+\lambda_y\ex$.  For $D\ne0$, they give
+\begin{equation}
+\boxed{\begin{aligned}
+\omega_{\rm 1s}&=
+\frac{\wref+\lambda_y\vr\sin\et-\lambda_xG_x(\ex)
+      +G_s(s_{\rm 1s})}{D},\\
+v_{\rm 1s}&=\vr\cos\et+\ey\omega_{\rm 1s}+G_x(\ex),
+\end{aligned}}
+\label{eq:repo1-vel}
+\end{equation}
+\begin{equation}
+\boxed{\begin{aligned}
+\omega_{\rm 2s}&=
+\frac{\wref+\lambda_y\vr\sin\et+G_s(s_{\rm 2s,2})}{D},\\
+v_{\rm 2s}&=\vr\cos\et+\ey\omega_{\rm 2s}+G_x(\ex).
+\end{aligned}}
+\label{eq:repo2-vel}
+\end{equation}
+The first design imposes a \emph{second reaching objective} on $e_x$
+although it names only one \emph{composite} sliding surface; this
+additional condition is essential for solving both inputs.  For
+$V=\tfrac12(\ex^2+s^2)$ with the active combined surface $s$,
+\begin{equation}
+\boxed{\dot V=-\ex G_x(\ex)-sG_s(s)<0
+\quad\text{for }(\ex,s)\ne0,}
+\end{equation}
+provided $D\ne0$, the ideal reference is feasible, and the
+unclamped control law is applied.  On $\ex=s=0$, both versions have
+$\et=-\lambda_y\ey$ and
+$\dot\ey=-\vr\sin(\lambda_y\ey)$; the remaining mode is locally
+stable for $\lambda_y>0$ and positive forward reference motion.
+Neither result automatically holds for the robot-dependent PP carrot.
+\section{Stability scope and modeling limitations}
 For each candidate, Eqs.~\eqref{eq:VA}, \eqref{eq:VB1},
 \eqref{eq:VB2}, \eqref{eq:VB3}, and \eqref{eq:VC} give the
 \emph{exact} derivative of the candidate $V_s$ as a sum of
@@ -423,8 +863,12 @@ Therefore Eq.~\eqref{eq:edot}, and hence all surface derivatives,
 apply to the lab's carrot only under an additional feasible-reference
 assumption or after rederiving the actual carrot-dependent dynamics.
 
-\paragraph{Scope stop.}
-No new $v,\omega$ controls are derived in this Stage 1 document.
-The next stage would test input solvability, possible singularities,
-reaching laws, and internal stability of each candidate.
+\paragraph{Scope of derived commands.}
+The expressions in Section~\ref{sec:controls} are derived from the
+specified reaching laws without adding arbitrary control objectives.
+They are either algebraic velocity commands, differential laws whose
+solutions require integration and initial velocity conditions, or
+proofs of underdetermination/incompatibility.  None of the listed
+singularities, unregulated internal dynamics, or physical actuator
+limits is removed by the conditional inequalities for $\dot V$.
 \end{document}
