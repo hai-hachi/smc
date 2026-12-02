@@ -146,7 +146,9 @@ Then
 \textbf{Important:} $v$ and $\omega$ are the kinematic control inputs
 in this model. Thus $\dot v$ and $\dot\omega$ in $\ddot{\mathbf e}$
 are \emph{input derivatives}, not independently available controls
-unless a dynamic extension is introduced.
+unless a dynamic extension is introduced; see
+Sections~\ref{sec:term-input-derivatives} and
+\ref{sec:term-dynamic-extension}.
 
 \section{Sliding-mode and Lyapunov notation}
 For a single sliding variable $s$, a standard candidate is
@@ -254,7 +256,8 @@ and likewise for $v$.  The augmented model must include this
 integrator state and a suitable initial velocity.  This is a valid
 \emph{dynamic-extension design} under ideal differentiation and
 integrator assumptions, but differs from an ordinary memoryless
-kinematic feedback law.  A controller that substitutes $s=0$ directly
+kinematic feedback law (Section~\ref{sec:term-dynamic-extension}).
+A controller that substitutes $s=0$ directly
 is an \emph{on-manifold equivalent control}, not a reaching controller.
 
 \section{Case A: three individual derivative-type surfaces}
@@ -759,9 +762,11 @@ The remaining reaching law, using Eq.~\eqref{eq:B3sdot}, is
                        +\mathcal Q_x(s_x).}
 \label{eq:B3-vdot}
 \end{equation}
-Here $\dot\omega$ is the \emph{actual total time derivative}
-of the angular command~\eqref{eq:B3-w}; it is not a third free
-input.  Thus $v$ is a dynamic controller state determined by
+Here $\dot\omega$ denotes the \emph{total time derivative}
+of the angular command~\eqref{eq:B3-w} along the ideal
+closed-loop trajectory (Section~\ref{sec:term-total-derivative});
+it is not a third free input or automatically the measured
+physical angular acceleration.  Thus $v$ is a dynamic controller state determined by
 integration, with a specified initial $v(0)$.  To make the
 integrator law explicit, let
 \begin{equation}
@@ -770,7 +775,8 @@ A:=\wref+\mu\vr\sin\et+\mathcal Q_{\theta y}(s_{\theta y}),
 \end{equation}
 As the first reaching law ensures
 $\dot s_{\theta y}=-\mathcal Q_{\theta y}(s_{\theta y})$,
-quotient differentiation gives, \emph{almost everywhere},
+the quotient rule (Section~\ref{sec:term-quotient-rule}) gives,
+\emph{almost everywhere},
 \begin{equation}
 \boxed{\dot\omega=\frac{1}{D}\left[
 \dot\wref+\mu\big(\dot\vr\sin\et+\vr\cos\et\,H\big)
@@ -816,8 +822,10 @@ To check the remaining physical error, set both surfaces to zero:
 \end{equation}
 Then $\ex$ decays exponentially on the manifold; for $\mu>0$
 and uniformly positive forward reference speed, the limiting
-lateral mode $\dot\ey=-\vr\sin(\mu\ey)$ is locally attractive.
-This is a \emph{local conditional internal-dynamics result}, not a
+lateral mode $\dot\ey=-\vr\sin(\mu\ey)$ is locally attractive
+(Section~\ref{sec:term-locally-attractive}).  This is a
+\emph{local conditional internal-dynamics result}
+(Section~\ref{sec:term-conditional-internal}), not a
 global proof, and depends on bounded nonsingular $\omega$ and the
 feasible-reference assumptions.
 
@@ -922,9 +930,12 @@ s_{xyz}&=\ex+\lambda^2\ey+2\lambda\et,\\
 \textbf{Units:} $c_1$ is dimensionless and $c_2$ has units of
 length per radian if $s_{xyz}$ is measured in length. Setting
 $c_1=\lambda^2,c_2=2\lambda$ literally requires appropriate
-nondimensionalization or separate dimensional scaling. It is often
-cleaner to define $\bar e_x=\ex/L_0$, $\bar e_y=\ey/L_0$ and use
-$\bar s=\bar e_x+\lambda^2\bar e_y+2\lambda\et$, with $L_0>0$.
+nondimensionalization or separate dimensional scaling
+(Section~\ref{sec:term-nondimensionalization}). It is often
+cleaner to define $\bar e_x=\ex/L_0$, $\bar e_y=\ey/L_0$,
+$\bar e_\theta=\et/\Theta_0$ and use
+$\bar s=\bar e_x+\lambda^2\bar e_y+2\lambda\bar e_\theta$,
+with $L_0>0$ and $\Theta_0>0$.
 
 \begin{equation}
 \boxed{V_C=\tfrac12 s_{xyz}^2,\qquad
@@ -986,8 +997,7 @@ pair, of direct velocity commands
 \boxed{\begin{aligned}
 v={}&\vr(\cos\et+c_1\sin\et)+c_2\wref
 +(\ey-c_1\ex-c_2)\omega\\
-&+k_C(\ex+c_1\ey+c_2\et)\\
-&+\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).
+&+k_C(\ex+c_1\ey+c_2\et)\\&+\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).
 \end{aligned}}
 \label{eq:C-full-v}
 \end{equation}
@@ -997,7 +1007,8 @@ is explicitly
 \boxed{\begin{aligned}
 v={}&\vr(\cos\et+\lambda^2\sin\et)+2\lambda\wref
 +(\ey-\lambda^2\ex-2\lambda)\omega\\
-&+k_C(\ex+\lambda^2\ey+2\lambda\et)\\&+\eta_C\sat\!\left(
+&+k_C(\ex+\lambda^2\ey+2\lambda\et)\\
+&+\eta_C\sat\!\left(
 \frac{\ex+\lambda^2\ey+2\lambda\et}{\phi_C}\right).
 \end{aligned}}
 \label{eq:C-full-lambda}
@@ -1216,8 +1227,219 @@ On $\ex=s=0$, both variants have $\et=-\lambda_y\ey$ and
 \dot\ey=-\vr\sin(\lambda_y\ey).
 \end{equation}
 This remaining mode is locally attractive for $\lambda_y>0$ and
-uniformly positive forward reference speed. Neither reaching-law
+uniformly positive forward reference speed
+(Section~\ref{sec:term-locally-attractive}). Neither reaching-law
 result automatically holds for the robot-dependent PP carrot.
+
+
+\section{Terminology used in the controller derivations}
+\label{sec:terminology}
+This section explains the technical terms used above.  The distinction
+between an ideal commanded signal and a measured robot signal matters:
+all algebraic controller derivations assume a feasible reference and
+exactly realized kinematic inputs unless stated otherwise.
+
+\subsection{Input derivative}
+\label{sec:term-input-derivatives}
+An \emph{input derivative} is the rate of change of a control input,
+not an extra independent input to the original velocity-controlled
+unicycle.  Since the original commands are linear and angular velocity,
+\begin{equation}
+\boxed{\mathbf u=\begin{bmatrix}v\\\omega\end{bmatrix},\qquad
+\dot{\mathbf u}=\begin{bmatrix}\dot v\\\dot\omega\end{bmatrix}
+=\begin{bmatrix}a\\\alpha\end{bmatrix}.}
+\label{eq:terms-input-derivative}
+\end{equation}
+Here $\dot v$ is linear acceleration in $\mathrm{m/s^2}$ and
+$\dot\omega$ is angular acceleration in $\mathrm{rad/s^2}$.
+Differentiating $\dot{\mathbf e}=f(\mathbf e,t)+B(\mathbf e)\mathbf u$
+produces terms in $\dot{\mathbf u}$ by the product and chain rules.
+The formula for $\ddot{\mathbf e}$ therefore \emph{contains} input
+derivatives, but does not mean the original robot has gained two
+additional independently commanded channels.  Actual $\dot v$ and
+$\dot\omega$ may be obtained from a dynamic model or estimated from
+filtered wheel-velocity measurements; directly differencing noisy
+velocity measurements can strongly amplify noise.
+
+\subsection{Dynamic extension}
+\label{sec:term-dynamic-extension}
+A \emph{dynamic extension} changes the control-design model by treating
+the old inputs as additional state variables and their derivatives as
+the new virtual inputs.  At the command level,
+\begin{equation}
+\boxed{\begin{gathered}
+\mathbf z=(\ex,\ey,\et,v_c,\omega_c)^\mathsf T,\qquad
+\mathbf u_a=(a_c,\alpha_c)^\mathsf T,\\
+\dot v_c=a_c,\qquad \dot\omega_c=\alpha_c.
+\end{gathered}}
+\label{eq:terms-dynamic-extension}
+\end{equation}
+The velocity commands are reconstructed by integration, for example
+\begin{equation}
+\boxed{\begin{aligned}
+v_c(t)&=v_c(0)+\int_0^t a_c(\tau)\,\dd\tau,\\
+\omega_c(t)&=\omega_c(0)+\int_0^t\alpha_c(\tau)\,\dd\tau.
+\end{aligned}}
+\label{eq:terms-integrators}
+\end{equation}
+At sample interval $\Delta t$, one possible implementation is
+$v_c[k+1]=v_c[k]+a_c[k]\Delta t$ and
+$\omega_c[k+1]=\omega_c[k]+\alpha_c[k]\Delta t$.
+Wheel acceleration and speed limits must be applied to feasible
+commands.  Crucially, $v_c,\omega_c$ are \emph{commanded} velocities:
+physical $v,\omega$ need not equal them because of motor dynamics,
+slip and feedback-tracking errors.  Identifying them in the theoretical
+error equations requires an ideal tracking assumption or an expanded
+plant model that explicitly includes these differences.
+
+\subsection{Actual total time derivative (along a trajectory)}
+\label{sec:term-total-derivative}
+In Case B3 the angular command depends on the changing error state:
+\begin{equation*}
+\omega_c(t)=\Omega(\mathbf e(t),t)=\frac{A(\mathbf e(t),t)}{D(\mathbf e(t))}.
+\end{equation*}
+Its \emph{total} time derivative differentiates both the explicit time
+dependence and the implicit dependence through the changing errors:
+\begin{equation}
+\boxed{\frac{\dd\omega_c}{\dd t}
+=\frac{\partial\Omega}{\partial t}
++\frac{\partial\Omega}{\partial\mathbf e}\dot{\mathbf e}.}
+\label{eq:terms-total-derivative}
+\end{equation}
+This is different from the partial derivative
+$\partial\Omega/\partial t$, which holds $\mathbf e$ fixed.
+The word \emph{actual} in the earlier derivation refers to the
+complete derivative \emph{along the ideal commanded trajectory},
+not automatically the measured angular acceleration of the chassis.
+If the wheel-speed controller cannot track $\omega_c$, then the
+physical $\dot\omega$ may differ from $\dd\omega_c/\dd t$.
+
+\subsection{Quotient differentiation (the quotient rule)}
+\label{sec:term-quotient-rule}
+\emph{Quotient differentiation} means applying the quotient rule to
+a ratio of two time-varying quantities.  For Case B3, set
+\begin{equation}
+\begin{gathered}
+D=1+\mu\ex,\qquad
+A=\wref+\mu\vr\sin\et+\mathcal Q_{\theta y}(s_{\theta y}),\\
+\omega_c=\frac{A}{D},\qquad D\ne0.
+\end{gathered}
+\end{equation}
+Then
+\begin{equation}
+\boxed{\dot\omega_c
+=\frac{D\dot A-A\dot D}{D^2}
+=\frac{\dot A-\omega_c\dot D}{D},\qquad
+\dot D=\mu\dot\ex.}
+\label{eq:terms-quotient}
+\end{equation}
+By the chain rule,
+\begin{equation}
+\begin{aligned}
+\dot A={}&\dot\wref
++\mu(\dot\vr\sin\et+\vr\cos\et\,\dot\et)\\
+&+\mathcal Q'_{\theta y}(s_{\theta y})\dot s_{\theta y}.
+\end{aligned}
+\end{equation}
+With the ideal reaching law
+$\dot s_{\theta y}=-\mathcal Q_{\theta y}(s_{\theta y})$,
+\begin{equation}
+\boxed{\dot\omega_c=\frac{1}{D}\left[
+\dot\wref+\mu(\dot\vr\sin\et+\vr\cos\et\,\dot\et)
+-\mathcal Q'_{\theta y}(s_{\theta y})\mathcal Q_{\theta y}(s_{\theta y})
+-\mu\omega_c\dot\ex\right].}
+\label{eq:terms-quotient-expanded}
+\end{equation}
+The derivative of the continuous saturation is piecewise defined;
+this calculation holds almost everywhere away from its switching-layer
+boundaries $|s_{\theta y}|=\phi_{\theta y}$, and it requires $D\ne0$.
+
+\subsection{Locally attractive}
+\label{sec:term-locally-attractive}
+An equilibrium is \emph{locally attractive} when trajectories started
+sufficiently close to it converge to it.  This property does not by
+itself say that \emph{all} initial conditions converge; formal local
+asymptotic stability additionally requires Lyapunov stability.
+On the ideal manifold $\ex=0$, $\et=-\mu\ey$,
+\begin{equation}
+\boxed{\dot\ey=-\vr(t)\sin(\mu\ey).}
+\label{eq:terms-lateral-mode}
+\end{equation}
+For $\mu>0$ and $\vr(t)\ge v_{\min}>0$, take
+$V_y=\tfrac12\ey^2$.  Then
+\begin{equation}
+\boxed{\dot V_y=-\vr(t)\ey\sin(\mu\ey)<0
+\quad\text{if}\quad 0<|\mu\ey|<\pi.}
+\label{eq:terms-local-V}
+\end{equation}
+Thus the zero lateral error is locally asymptotically stable within
+the continuous heading-error branch.  In particular, near zero,
+$\dot\ey\simeq-\mu\vr\ey$, so the local decay rate is
+approximately $\mu\vr$.  Other zeroes of the sine exist, so this is
+not a global convergence statement; if $\vr=0$, the restoring
+lateral motion vanishes.
+
+\subsection{Local conditional internal-dynamics result}
+\label{sec:term-conditional-internal}
+\emph{Internal dynamics} describe the remaining state evolution after
+constraints on the selected sliding variables have been imposed.
+The phrase \emph{local conditional internal-dynamics result} is a
+statement about the \emph{scope} of a calculation, not a separate
+general stability theorem.  For the Case B3 surfaces,
+\begin{equation}
+\boxed{\begin{gathered}
+s_{\theta y}=0\ \Longrightarrow\ \et=-\mu\ey,\\
+s_x=0\ \Longrightarrow\ \dot\ex=-c_x\ex,\\
+\dot\ey=-\vr\sin(\mu\ey)-\omega\ex.
+\end{gathered}}
+\label{eq:terms-zero-dynamics}
+\end{equation}
+Here $\ex(t)$ decays on the manifold if $c_x>0$, and the
+remaining lateral error approaches the locally stable limiting
+dynamics of Eq.~\eqref{eq:terms-lateral-mode} when $\omega$ stays
+bounded.  The conclusion is \emph{conditional} on reaching and
+maintaining both surfaces, a feasible forward-moving reference,
+regular inversion $1+\mu\ex\ne0$, suitable initial errors, and
+ideal realizability of the inputs.  It is not by itself a global
+stability proof for the original closed loop or for an actuator-limited
+robot using a robot-dependent Pure-Pursuit carrot.
+
+\subsection{Appropriate nondimensionalization}
+\label{sec:term-nondimensionalization}
+\emph{Nondimensionalization} rescales quantities with different
+physical units before combining them with dimensionless coefficients.
+The position errors $\ex,\ey$ are lengths, whereas $\et$ is a
+heading angle (treated in radians).  Introduce chosen nonzero
+reference scales $L_0>0$ (metres) and $\Theta_0>0$ (radians):
+\begin{equation}
+\boxed{\bar e_x=\frac{\ex}{L_0},\qquad
+\bar e_y=\frac{\ey}{L_0},\qquad
+\bar e_\theta=\frac{\et}{\Theta_0}.}
+\label{eq:terms-nondim-error}
+\end{equation}
+A dimensionless form of the requested three-error surface is
+\begin{equation}
+\boxed{\bar s=\bar e_x+\lambda^2\bar e_y
++2\lambda\bar e_\theta,\qquad \lambda\ \text{dimensionless}.}
+\label{eq:terms-nondim-surface}
+\end{equation}
+If a surface with units of length is preferred, multiply by $L_0$:
+\begin{equation}
+\boxed{s=L_0\bar s
+=\ex+\lambda^2\ey
++\frac{2\lambda L_0}{\Theta_0}\et.}
+\label{eq:terms-dimensional-surface}
+\end{equation}
+Hence the original notation $s=\ex+c_1\ey+c_2\et$ means
+$c_1=\lambda^2$ is dimensionless, whereas
+$c_2=2\lambda L_0/\Theta_0$ has units of metres per radian.
+For example, $L_0=0.5\,\mathrm m$, $\Theta_0=1\,\mathrm{rad}$,
+and $\lambda=2$ give $c_1=4$ and
+$c_2=2\,\mathrm{m/rad}$.  In the other implemented surface
+$\et+\lambda_y\ey$, the coefficient $\lambda_y$ must have units
+of radians per metre.  Scaling does not fix controller singularities
+or prove stability; it makes coefficient choices physically and
+numerically interpretable.
 
 \section{Stability scope and modeling limitations}
 For each candidate, Eqs.~\eqref{eq:VA}, \eqref{eq:VB1},
