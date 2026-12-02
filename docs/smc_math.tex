@@ -211,6 +211,34 @@ convergence from $k_i>0$ is asymptotic rather than ideal finite-time
 sign-switching reaching.  This inequality proves convergence of the
 \emph{sliding variables only}, not of all three position errors.
 
+
+\subsubsection*{Explicit continuous saturation and piecewise reaching dynamics}
+In each of the controllers below, \emph{include both} the linear term
+and the boundary-layer switching term:
+\begin{equation}
+\boxed{\sat(\xi)=
+\begin{cases}
+-1,&\xi<-1,\\
+\xi,&-1\le\xi\le1,\\
++1,&\xi>1.
+\end{cases}}
+\label{eq:sat-piecewise}
+\end{equation}
+Thus the full reaching law, not merely a shorthand $\mathcal Q_i$, is
+\begin{equation}
+\boxed{\dot s_i=-k_i s_i-\eta_i\sat\!\left(\frac{s_i}{\phi_i}\right)
+=\begin{cases}
+-k_i s_i+\eta_i,&s_i<-\phi_i,\\
+-(k_i+\eta_i/\phi_i)s_i,&|s_i|\le\phi_i,\\
+-k_i s_i-\eta_i,&s_i>\phi_i.
+\end{cases}}
+\label{eq:reach-piecewise}
+\end{equation}
+In particular, within the boundary layer the effective linear
+reaching rate is $k_i+\eta_i/\phi_i$, whereas outside the layer the
+switching term has magnitude $\eta_i$.  The piecewise law is continuous
+at the two layer boundaries, but its derivative need not be.
+
 \paragraph{Inputs and dynamic extension.}
 For the original unicycle, the command is $\mathbf u=(v,\omega)$.
 A surface $s=\dot e+ce$ itself contains a velocity command.
@@ -335,6 +363,52 @@ v=\vr\cos\et+\ey\omega+c_x\ex,\\
 \end{equation}
 The last line again demonstrates the overconstraint.
 
+
+\subsubsection*{Fully expanded saturated reaching laws and input derivatives}
+Here $k_{sx},k_{sy},k_{s\theta}$ are surface-reaching rates;
+they are distinct from the error-surface coefficients $c_x,c_y,c_\theta$.
+There are \emph{three} requested equations:
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_x={}&-k_{sx}(\vr\cos\et-v+\omega\ey+c_x\ex)\\
+&-\eta_{sx}\sat\!\left(\frac{\vr\cos\et-v+\omega\ey+c_x\ex}{\phi_{sx}}\right),\\[3pt]
+\dot s_y={}&-k_{sy}(\vr\sin\et-\omega\ex+c_y\ey)\\
+&-\eta_{sy}\sat\!\left(\frac{\vr\sin\et-\omega\ex+c_y\ey}{\phi_{sy}}\right),\\[3pt]
+\dot s_\theta={}&-k_{s\theta}(\wref-\omega+c_\theta\et)\\
+&-\eta_{s\theta}\sat\!\left(\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right).
+\end{aligned}}
+\label{eq:A-full-saturated}
+\end{equation}
+Taking the heading and longitudinal reaching equations as two independent
+constraints yields, after substitution,
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\omega={}&\dot\wref+c_\theta(\wref-\omega)
++k_{s\theta}(\wref-\omega+c_\theta\et)\\
+&+\eta_{s\theta}\sat\!\left(\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right),\\[3pt]
+\dot v={}&F_x+\ey\dot\omega+c_x(\vr\cos\et-v+\omega\ey)\\
+&+k_{sx}(\vr\cos\et-v+\omega\ey+c_x\ex)\\
+&+\eta_{sx}\sat\!\left(\frac{\vr\cos\et-v+\omega\ey+c_x\ex}{\phi_{sx}}\right).
+\end{aligned}}
+\label{eq:A-full-inputs}
+\end{equation}
+The third equation \emph{cannot in general} be imposed simultaneously:
+\begin{equation}
+\begin{aligned}
+0={}&F_y+c_y(\vr\sin\et-\omega\ex)
++k_{sy}(\vr\sin\et-\omega\ex+c_y\ey)\\
+&+\eta_{sy}\sat\!\left(
+\frac{\vr\sin\et-\omega\ex+c_y\ey}{\phi_{sy}}\right)\\
+&-\ex\Bigg[\dot\wref+c_\theta(\wref-\omega)
++k_{s\theta}(\wref-\omega+c_\theta\et)\\
+&\hspace{24mm}+\eta_{s\theta}\sat\!\left(
+\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right)\Bigg].
+\end{aligned}
+\label{eq:A-full-compatibility}
+\end{equation}
+Because this compatibility equation normally fails, three negative
+terms in $\dot V_A$ cannot be asserted for arbitrary initial states.
+
 \section{Case B: two-error algebraic surface plus one leftover derivative surface}
 Here the paired sliding surface is \emph{exactly} a linear combination
 of two pose errors, $s_{ij}=e_i+c_{ij}e_j$. It is \textbf{not}
@@ -429,6 +503,48 @@ on the ideal surfaces $s_{xy}=s_\theta=0$,
 On a straight reference $\wref=0$ and after $\et\to0$,
 the remaining $\ey$ is not forced to zero.  Thus negative
 $\dot V_{B1}$ does not prove complete pose tracking.
+
+
+\subsubsection*{Fully expanded saturation and velocity reconstruction}
+Write $\mu=\mu_{xy}$.  The complete substituted reaching laws are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{xy}={}&-k_{xy}(\ex+\mu\ey)
+-\eta_{xy}\sat\!\left(\frac{\ex+\mu\ey}{\phi_{xy}}\right),\\[2pt]
+\dot s_\theta={}&-k_{s\theta}(\wref-\omega+c_\theta\et)\\
+&-\eta_{s\theta}\sat\!\left(
+\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right).
+\end{aligned}}
+\label{eq:B1-full-reaching}
+\end{equation}
+Substitute these, term for term, into the control equations:
+\begin{equation}
+\boxed{\begin{aligned}
+v={}&\vr(\cos\et+\mu\sin\et)
++(\ey-\mu\ex)\omega\\
+&+k_{xy}(\ex+\mu\ey)
++\eta_{xy}\sat\!\left(\frac{\ex+\mu\ey}{\phi_{xy}}\right),\\[3pt]
+\dot\omega={}&\dot\wref+c_\theta(\wref-\omega)
++k_{s\theta}(\wref-\omega+c_\theta\et)\\
+&+\eta_{s\theta}\sat\!\left(
+\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right).
+\end{aligned}}
+\label{eq:B1-full-inputs}
+\end{equation}
+The commanded angular velocity is the \emph{integral} of the second
+expression, not an extra instantaneous algebraic formula.
+The exact conditional Lyapunov derivative expands to
+\begin{equation}
+\begin{aligned}
+\dot V_{B1}={}&-k_{xy}(\ex+\mu\ey)^2
+-\eta_{xy}(\ex+\mu\ey)
+\sat\!\left(\frac{\ex+\mu\ey}{\phi_{xy}}\right)\\
+&-k_{s\theta}(\wref-\omega+c_\theta\et)^2\\
+&-\eta_{s\theta}(\wref-\omega+c_\theta\et)
+\sat\!\left(\frac{\wref-\omega+c_\theta\et}{\phi_{s\theta}}\right).
+\end{aligned}
+\label{eq:B1-full-V}
+\end{equation}
 
 \subsection{B2: couple $e_x,e_\theta$; leftover $e_y$}
 Select $\mu_{x\theta}$ (units of length per radian if the angular
@@ -531,6 +647,60 @@ Where this feedback is defined and realized,
 This proves reaching of the selected surfaces \emph{only}, and the
 $\ex=0$ singularity prevents extending the argument into a regular
 local full-pose stability proof about zero.
+
+
+\subsubsection*{Fully expanded saturation and input reconstruction}
+Write $\mu=\mu_{x\theta}$.  The requested reaching laws, with the
+surface expressions actually substituted, are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{x\theta}={}&-k_{x\theta}(\ex+\mu\et)
+-\eta_{x\theta}\sat\!\left(\frac{\ex+\mu\et}{\phi_{x\theta}}\right),\\
+\dot s_y={}&-k_{sy}(\vr\sin\et-\omega\ex+c_y\ey)\\
+&-\eta_{sy}\sat\!\left(
+\frac{\vr\sin\et-\omega\ex+c_y\ey}{\phi_{sy}}\right).
+\end{aligned}}
+\label{eq:B2-full-reaching}
+\end{equation}
+The linear velocity is obtained immediately:
+\begin{equation}
+\boxed{\begin{aligned}
+v={}&\vr\cos\et+\mu\wref+(\ey-\mu)\omega\\
+&+k_{x\theta}(\ex+\mu\et)
++\eta_{x\theta}\sat\!\left(\frac{\ex+\mu\et}{\phi_{x\theta}}\right).
+\end{aligned}}
+\label{eq:B2-full-v}
+\end{equation}
+Substitute this $v$ into $\ddot e_y+c_y\dot e_y$ and enforce the
+second saturated reaching law.  Where $\ex\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\omega=\frac{1}{\ex}\Bigg[&\dot\vr\sin\et
++\vr\wref\cos\et-\vr\omega\cos\et\\
+&+\mu\omega\wref-\mu\omega^2
++\omega k_{x\theta}(\ex+\mu\et)\\
+&+\omega\eta_{x\theta}\sat\!\left(
+\frac{\ex+\mu\et}{\phi_{x\theta}}\right)\\
+&+c_y(\vr\sin\et-\omega\ex)\\
+&+k_{sy}(\vr\sin\et-\omega\ex+c_y\ey)\\
+&+\eta_{sy}\sat\!\left(
+\frac{\vr\sin\et-\omega\ex+c_y\ey}{\phi_{sy}}\right)\Bigg].
+\end{aligned}}
+\label{eq:B2-full-wdot}
+\end{equation}
+This is \emph{not} a regular law at $\ex=0$.  The conditional Lyapunov
+rate, where the dynamic extension exists, is
+\begin{equation}
+\begin{aligned}
+\dot V_{B2}={}&-k_{x\theta}(\ex+\mu\et)^2
+-\eta_{x\theta}(\ex+\mu\et)
+\sat\!\left(\frac{\ex+\mu\et}{\phi_{x\theta}}\right)\\
+&-k_{sy}(\vr\sin\et-\omega\ex+c_y\ey)^2\\
+&-\eta_{sy}(\vr\sin\et-\omega\ex+c_y\ey)
+\sat\!\left(\frac{\vr\sin\et-\omega\ex+c_y\ey}{\phi_{sy}}\right).
+\end{aligned}
+\label{eq:B2-full-V}
+\end{equation}
 
 \subsection{B3: couple $e_\theta,e_y$; leftover $e_x$}
 Choose $\mu_{\theta y}$ (radians per metre) and $c_x>0$:
@@ -651,6 +821,78 @@ This is a \emph{local conditional internal-dynamics result}, not a
 global proof, and depends on bounded nonsingular $\omega$ and the
 feasible-reference assumptions.
 
+
+\subsubsection*{Fully expanded saturation, $\omega$, $\dot\omega$ and $\dot v$}
+Let $\mu=\mu_{\theta y}$, $D=1+\mu\ex$, and denote
+$Z_x=\vr\cos\et-v+\omega\ey+c_x\ex$ for the lengthier
+longitudinal derivative-type surface ($Z_x=s_x$).  The full reaching
+laws are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot s_{\theta y}={}&-k_{\theta y}(\et+\mu\ey)
+-\eta_{\theta y}\sat\!\left(\frac{\et+\mu\ey}{\phi_{\theta y}}\right),\\
+\dot s_x={}&-k_{sx}(\vr\cos\et-v+\omega\ey+c_x\ex)\\
+&-\eta_{sx}\sat\!\left(
+\frac{\vr\cos\et-v+\omega\ey+c_x\ex}{\phi_{sx}}\right).
+\end{aligned}}
+\label{eq:B3-full-reaching}
+\end{equation}
+From the first surface, the \emph{direct} angular velocity is
+\begin{equation}
+\boxed{\omega=\frac{\wref+\mu\vr\sin\et
++k_{\theta y}(\et+\mu\ey)
++\eta_{\theta y}\sat\!\left(
+\frac{\et+\mu\ey}{\phi_{\theta y}}\right)}{1+\mu\ex},\quad D\ne0.}
+\label{eq:B3-full-w}
+\end{equation}
+For an explicit differentiation with continuous saturation, set
+\begin{equation}
+\gamma_{\theta y}(z)=
+\begin{cases}
+k_{\theta y}+\eta_{\theta y}/\phi_{\theta y},&|z|<\phi_{\theta y},\\
+k_{\theta y},&|z|>\phi_{\theta y}.
+\end{cases}
+\label{eq:B3-full-gamma}
+\end{equation}
+Then, almost everywhere away from the two layer boundaries,
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\omega=\frac{1}{D}\Bigg[&\dot\wref
++\mu\big(\dot\vr\sin\et
++\vr\cos\et(\wref-\omega)\big)\\
+&-\gamma_{\theta y}(\et+\mu\ey)
+\Bigg(k_{\theta y}(\et+\mu\ey)
++\eta_{\theta y}\sat\!\left(
+\frac{\et+\mu\ey}{\phi_{\theta y}}\right)\Bigg)\\
+&-\mu\omega(\vr\cos\et-v+\omega\ey)\Bigg].
+\end{aligned}}
+\label{eq:B3-full-wdot}
+\end{equation}
+The second reaching law determines \emph{linear acceleration}:
+\begin{equation}
+\boxed{\begin{aligned}
+\dot v={}&F_x+\ey\dot\omega
++c_x(\vr\cos\et-v+\omega\ey)\\
+&+k_{sx}(\vr\cos\et-v+\omega\ey+c_x\ex)\\
+&+\eta_{sx}\sat\!\left(
+\frac{\vr\cos\et-v+\omega\ey+c_x\ex}{\phi_{sx}}\right).
+\end{aligned}}
+\label{eq:B3-full-vdot}
+\end{equation}
+Here $F_x$ is the \emph{fully defined} expression in
+Eq.~\eqref{eq:F}; $\dot\omega$ comes from Eq.~\eqref{eq:B3-full-wdot}.
+Integrate $\dot v$ with a specified $v(0)$ to obtain $v$.
+This feedback requires $D\ne0$; its conditional Lyapunov rate is
+\begin{equation}
+\begin{aligned}
+\dot V_{B3}={}&-k_{\theta y}(\et+\mu\ey)^2
+-\eta_{\theta y}(\et+\mu\ey)
+\sat\!\left(\frac{\et+\mu\ey}{\phi_{\theta y}}\right)\\
+&-k_{sx}Z_x^2-\eta_{sx}Z_x\sat\!\left(\frac{Z_x}{\phi_{sx}}\right).
+\end{aligned}
+\label{eq:B3-full-V}
+\end{equation}
+
 \section{Case C: one algebraic surface coupling all three errors}
 Use the exact requested form:
 \begin{equation}
@@ -729,6 +971,48 @@ Eq.~\eqref{eq:C-reach},
 \end{equation}
 But $s=0$ is a two-dimensional manifold of pose errors, so this
 alone does \emph{not} prove stabilization of the full robot pose.
+
+
+\subsection*{Fully expanded saturated reaching law and input family}
+For the one-surface design $s_{xyz}=\ex+c_1\ey+c_2\et$,
+\begin{equation}
+\boxed{\dot s_{xyz}=-k_C(\ex+c_1\ey+c_2\et)
+-\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).}
+\label{eq:C-full-reaching}
+\end{equation}
+Enforcing this constraint yields the \emph{family}, not a unique
+pair, of direct velocity commands
+\begin{equation}
+\boxed{\begin{aligned}
+v={}&\vr(\cos\et+c_1\sin\et)+c_2\wref
++(\ey-c_1\ex-c_2)\omega\\
+&+k_C(\ex+c_1\ey+c_2\et)\\
+&+\eta_C\sat\!\left(\frac{\ex+c_1\ey+c_2\et}{\phi_C}\right).
+\end{aligned}}
+\label{eq:C-full-v}
+\end{equation}
+The requested coefficient specialization $c_1=\lambda^2$, $c_2=2\lambda$
+is explicitly
+\begin{equation}
+\boxed{\begin{aligned}
+v={}&\vr(\cos\et+\lambda^2\sin\et)+2\lambda\wref
++(\ey-\lambda^2\ex-2\lambda)\omega\\
+&+k_C(\ex+\lambda^2\ey+2\lambda\et)\\&+\eta_C\sat\!\left(
+\frac{\ex+\lambda^2\ey+2\lambda\et}{\phi_C}\right).
+\end{aligned}}
+\label{eq:C-full-lambda}
+\end{equation}
+For the same specialization, the Lyapunov expression is
+\begin{equation}
+\boxed{\begin{aligned}
+\dot V_C={}&-k_C(\ex+\lambda^2\ey+2\lambda\et)^2\\
+&-\eta_C(\ex+\lambda^2\ey+2\lambda\et)
+\sat\!\left(\frac{\ex+\lambda^2\ey+2\lambda\et}{\phi_C}\right).
+\end{aligned}}
+\label{eq:C-full-V}
+\end{equation}
+A separately designed $\omega$ remains necessary; no law for this
+remaining degree of freedom follows from the one reaching equation.
 
 \section{Summary: input solvability and singularities}
 \renewcommand{\arraystretch}{1.3}
@@ -813,6 +1097,44 @@ For $V_{\rm 1s}=\tfrac12(\ex^2+s_{\rm 1s}^2)$,
 \quad\text{for }(\ex,s_{\rm 1s})\ne0.
 \end{equation}
 
+
+\subsubsection*{Fully expanded saturation terms in the existing SMC-1s}
+The two \emph{actual} reaching equations in the code are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\ex={}&-k_x\ex-\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right),\\
+\dot s_{\rm 1s}={}&-k_s(\et+\lambda_y\ey+\lambda_x\ex)\\
+&-\eta\sat\!\left(\frac{\et+\lambda_y\ey+\lambda_x\ex}{\phi}\right).
+\end{aligned}}
+\label{eq:repo1-full-reaching}
+\end{equation}
+The corresponding \emph{unclamped} direct velocity inputs are
+\begin{equation}
+\boxed{\begin{aligned}
+\omega_{\rm 1s}={1\over 1+\lambda_y\ex}\Bigg[&\wref
++\lambda_y\vr\sin\et
+-\lambda_x k_x\ex
+-\lambda_x\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right)\\
+&+k_s(\et+\lambda_y\ey+\lambda_x\ex)\\
+&+\eta\sat\!\left(\frac{\et+\lambda_y\ey+\lambda_x\ex}{\phi}\right)\Bigg],\\[4pt]
+v_{\rm 1s}={}&\vr\cos\et+\ey\omega_{\rm 1s}
++k_x\ex+\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right).
+\end{aligned}}
+\label{eq:repo1-full-inputs}
+\end{equation}
+For $V_{\rm 1s}=\tfrac12(\ex^2+s_{\rm 1s}^2)$, the exact
+conditional Lyapunov rate is
+\begin{equation}
+\boxed{\begin{aligned}
+\dot V_{\rm 1s}={}&-k_x\ex^2
+-\eta_x\ex\sat\!\left(\frac{\ex}{\phi_x}\right)\\
+&-k_s(\et+\lambda_y\ey+\lambda_x\ex)^2\\
+&-\eta(\et+\lambda_y\ey+\lambda_x\ex)
+\sat\!\left(\frac{\et+\lambda_y\ey+\lambda_x\ex}{\phi}\right).
+\end{aligned}}
+\label{eq:repo1-full-V}
+\end{equation}
+
 \subsection{Existing full SMC-2s}
 \begin{equation}
 \boxed{s_{\rm 2s,1}=\ex,\qquad s_{\rm 2s,2}=\et+\lambda_y\ey,}
@@ -849,6 +1171,41 @@ With $V_{\rm 2s}=\tfrac12(\ex^2+s_{\rm 2s,2}^2)$,
 \boxed{\dot V_{\rm 2s}=-\ex G_x(\ex)
 -s_{\rm 2s,2}G_s(s_{\rm 2s,2})<0}
 \quad\text{for }(\ex,s_{\rm 2s,2})\ne0.
+\end{equation}
+
+
+\subsubsection*{Fully expanded saturation terms in the existing SMC-2s}
+The two \emph{actual} reaching equations in the code are
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\ex={}&-k_x\ex-\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right),\\
+\dot s_{\rm 2s,2}={}&-k_s(\et+\lambda_y\ey)\\
+&-\eta\sat\!\left(\frac{\et+\lambda_y\ey}{\phi}\right).
+\end{aligned}}
+\label{eq:repo2-full-reaching}
+\end{equation}
+Solving these equations yields the \emph{unclamped} inputs
+\begin{equation}
+\boxed{\begin{aligned}
+\omega_{\rm 2s}={1\over1+\lambda_y\ex}\Bigg[&\wref
++\lambda_y\vr\sin\et
++k_s(\et+\lambda_y\ey)\\
+&+\eta\sat\!\left(\frac{\et+\lambda_y\ey}{\phi}\right)\Bigg],\\[4pt]
+v_{\rm 2s}={}&\vr\cos\et+\ey\omega_{\rm 2s}
++k_x\ex+\eta_x\sat\!\left(\frac{\ex}{\phi_x}\right).
+\end{aligned}}
+\label{eq:repo2-full-inputs}
+\end{equation}
+For $V_{\rm 2s}=\tfrac12(\ex^2+s_{\rm 2s,2}^2)$, the exact
+conditional Lyapunov rate is
+\begin{equation}
+\boxed{\begin{aligned}
+\dot V_{\rm 2s}={}&-k_x\ex^2
+-\eta_x\ex\sat\!\left(\frac{\ex}{\phi_x}\right)\\
+&-k_s(\et+\lambda_y\ey)^2
+-\eta(\et+\lambda_y\ey)\sat\!\left(\frac{\et+\lambda_y\ey}{\phi}\right).
+\end{aligned}}
+\label{eq:repo2-full-V}
 \end{equation}
 
 \subsubsection{Common interpretation of the implemented laws}
