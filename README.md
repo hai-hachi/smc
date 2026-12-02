@@ -156,3 +156,12 @@ and omit finite differences across the exact replanning boundary. A dashed
 is an **ideal reaching-law prediction**, not a valid stability conclusion for
 a robot-dependent PP carrot. Convergence of the angular surface to zero does
 not imply that geometric path tracking or all three pose errors converge.
+
+## Mathematical derivations (LaTeX)
+
+The [sliding-surface derivations](docs/sliding_surface_derivations.tex) develop the
+robot-frame tracking errors through second order and analyze three single-error
+surfaces, three coupled-pair surfaces with a derivative condition on the remaining
+error, and one all-error coupled surface. They distinguish solvable velocity laws,
+singular or underdetermined cases, Lyapunov output decay, and internal zero dynamics.
+This is a mathematics-only reference; it does not alter the lab controllers.
