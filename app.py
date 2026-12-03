@@ -675,106 +675,190 @@ with tab_rmse:
 
 
 with tab_summary:
-    st.subheader("Final scorecard: every experiment × every controller")
-    st.caption("Each cell shows RMSE (m) until the FIRST qualifying goal entry, "
-               "or until failure/timeout. Point RMSE measures goal distance; other paths use finite-polyline distance. "
-               "✔ = success, * T = timeout, * S = singular, * F = other "
-               "failure, ERROR = simulation error, — = not run. Only successful RMSE values are "
-               "included in success rankings.")
-    table_rows=[];all_meta={}
-    for p in PATHS:
-        for c in STARTS:
-            row={"Experiment":f"{NAMES[p]} / {c}"}
-            for name in CONTROLLERS:
-                key=(p,c,name)
+    st.subheader("Final scorecard · 25 experiments × 6 controllers")
+    st.caption("Each controller cell contains three boxes: settling time T_s (s), "
+               "cross-track RMSE (m), and ISE (m²·s). For the point case, both error "
+               "integrals use distance to the target. A failed run retains partial "
+               "RMSE/ISE, but T_s is not reported and it cannot win the ranking.")
+    all_meta={}
+    rows=[]
+    for path_name in PATHS:
+        for case in STARTS:
+            row={"Experiment":f"{NAMES[path_name]} / {case}"}
+            for code in CONTROLLERS:
+                key=(path_name,case,code)
                 if key in runs:
-                    label,met=status_label(runs[key],pos_tol,yaw_tol)
-                    row[name]=label
-                    all_meta[key]=met
+                    m=evaluate(runs[key],pos_tol,yaw_tol)
+                    all_meta[key]=m
+                    ts=f"{m['settling_s']:.2f}" if m["success"] else "—"
+                    rm=f"{m['rmse_m']:.3f}"
+                    ise=f"{m['ise_m2s']:.3f}"
+                    state="✓" if m["success"] else m["status"]
+                    row[nice(code)]=f"{ts} s | {rm} m | {ise} m²s [{state}]"
                 elif key in failures:
-                    row[name]="ERROR"
+                    row[nice(code)]="ERROR"
                 else:
-                    row[name]="—"
-            table_rows.append(row)
-    summary=pd.DataFrame(table_rows)
-    st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
-            selection_mode="single-cell",key="rmse_summary_selection",use_container_width=True,
-            height=25*34+45)
-    st.caption("Select an RMSE cell to load that case/controller in Tabs 2–5. "
-               "The asterisk denotes a censored, incomplete run, even if its RMSE is small.")
+                    row[nice(code)]="—"
+            rows.append(row)
+    summary=pd.DataFrame(rows)
+    styles="""<style>
+.smc-matrix-scroll{overflow:auto;max-height:860px;border:1px solid #a5b3c8;border-radius:9px;margin:9px 0}
+.smc-matrix{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:1270px;width:100%;font-family:inherit}
+.smc-matrix th{position:sticky;top:0;background:#e9eef5;color:#16243a;font-weight:700;
+ z-index:2;border-bottom:1px solid #b6c4d2;padding:9px 4px;text-align:center;font-size:12px}
+.smc-matrix td{border-bottom:1px solid #cbd5e1;border-right:1px solid #e2e8f0;padding:5px 3px;text-align:center}
+.smc-matrix td.smc-path{background:#f1f5f9;color:#19283c;font-size:12px;font-weight:700;text-align:left;
+ padding:7px 8px;position:sticky;left:0;z-index:1;width:126px}
+.smc-matrix .smc-triplet{display:flex;gap:3px;justify-content:center}
+.smc-matrix .smc-small{display:flex;flex-direction:column;align-items:center;justify-content:center;
+ min-width:47px;flex:1;min-height:40px;padding:4px 1px;border-radius:5px;
+ background:#edf1f7;color:#20334a;line-height:1.1}
+.smc-matrix .smc-small b{font-size:10px;white-space:nowrap;margin-top:4px;font-variant-numeric:tabular-nums}
+.smc-matrix .smc-small small{font-size:9px;font-weight:700;letter-spacing:0.02em}
+.smc-matrix .smc-small.best{background:#c3f6d8;color:#11532f}
+.smc-matrix .smc-small.bad{background:#ffe0e0;color:#8c2020}
+.smc-matrix .smc-small.timeout{background:#fff0c5;color:#79521a}
+.smc-matrix .smc-status{font-size:9px;font-weight:700;color:#334155;margin-bottom:3px}
+.smc-matrix .smc-status.success{color:#0f7747}
+.smc-matrix .smc-status.error{color:#b91c1c}
+.smc-matrix .smc-status.timeout{color:#a16207}
+</style>"""
+    pieces=[styles,"<div class='smc-matrix-scroll'><table class='smc-matrix'>",
+            "<thead><tr><th>Experiment</th>"]
+    pieces.extend(f"<th>{html.escape(nice(n))}</th>" for n in CONTROLLERS)
+    pieces.append("</tr></thead><tbody>")
+    for path_name in PATHS:
+        for case in STARTS:
+            attempted=[((path_name,case,code),all_meta[(path_name,case,code)])
+                       for code in CONTROLLERS
+                       if (path_name,case,code) in all_meta]
+            passed=[m for _,m in attempted if m["success"]]
+            bests={}
+            for metric in ("settling_s","rmse_m","ise_m2s"):
+                bests[metric]=min((float(m[metric]) for m in passed),default=math.inf)
+            label=f"{NAMES[path_name]} · {case}"
+            pieces.append(f"<tr><td class='smc-path'>{html.escape(label)}</td>")
+            for code in CONTROLLERS:
+                key=(path_name,case,code)
+                if key not in all_meta:
+                    msg="ERROR" if key in failures else "NOT RUN"
+                    css="bad" if key in failures else ""
+                    pieces.append("<td><div class='smc-status error'>" + msg +
+                                  "</div><div class='smc-triplet'>" +
+                                  "".join(f"<span class='smc-small {css}'><small>{metric}</small><b>—</b></span>"
+                                          for metric in ("T_s","RMSE","ISE"))+
+                                  "</div></td>")
+                    continue
+                m=all_meta[key]
+                success=bool(m["success"])
+                status="✓ SUCCESS" if success else m["status"]
+                statuscss="success" if success else "timeout" if m["status"]=="TIMEOUT" else "error"
+                note=(m["failure"] or
+                      ("Goal not reached within simulation duration" if not success else
+                       "Successful, zero inputs at goal"))
+                pieces.append(f"<td title='{html.escape(note,quote=True)}'><div class='smc-status {statuscss}'>"
+                              +html.escape(status)+"</div><div class='smc-triplet'>")
+                for metric,caption,precision in (("settling_s","T_s",2),
+                                                   ("rmse_m","RMSE",3),
+                                                   ("ise_m2s","ISE",3)):
+                    valid=math.isfinite(float(m[metric]))
+                    val=f"{m[metric]:.{precision}f}" if valid else "—"
+                    if not success:
+                        color="timeout" if m["status"]=="TIMEOUT" else "bad"
+                    else:
+                        color=("best" if valid and float(m[metric])<=bests[metric]+1e-10
+                               else "")
+                    pieces.append(f"<span class='smc-small {color}'><small>{caption}</small>"
+                                  f"<b>{val}</b></span>")
+                pieces.append("</div></td>")
+            pieces.append("</tr>")
+    pieces.append("</tbody></table></div>")
+    st.markdown("".join(pieces),unsafe_allow_html=True)
+    st.caption("Green = best successful value in that experiment for the named metric; "
+               "red = failed/singular; amber = timeout. The three values are never "
+               "combined into a single numerical score. "
+               "Failed-run RMSE and ISE are censored at failure/timeout.")
+    with st.expander("Select a case / controller to inspect in Tabs 2–5"):
+        st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
+                     selection_mode="single-cell",key="rmse_summary_selection",
+                     use_container_width=True,height=760)
     failure_rows=[]
-    for (path_name,case,name),met in all_meta.items():
-        if not met["success"]:
+    for (path_name,case,code),m in all_meta.items():
+        if not m["success"]:
             failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
-                "Controller":name,"Status":met["status"],
-                "Evaluated to (s)":round(met["evaluated_s"],3),
-                "Partial RMSE (m)":round(met["rmse_m"],4),
-                "Failure reason":met["failure"] or "Goal tolerance not reached"})
-    for (path_name,case,name),message in failures.items():
+                "Controller":nice(code),"Status":m["status"],
+                "Evaluated through (s)":round(m["evaluated_s"],3),
+                "T_s (s)":None,
+                "Partial RMSE (m)":round(m["rmse_m"],4),
+                "Partial ISE (m²·s)":round(m["ise_m2s"],4),
+                "Reason":m["failure"] or "Goal tolerance not reached"})
+    for (path_name,case,code),message in failures.items():
         failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
-            "Controller":name,"Status":"ERROR","Evaluated to (s)":None,
-            "Partial RMSE (m)":None,"Failure reason":message})
-    with st.expander(f"Detailed failures ({len(failure_rows)} incomplete cases)"):
+            "Controller":nice(code),"Status":"ERROR",
+            "Evaluated through (s)":None,"T_s (s)":None,
+            "Partial RMSE (m)":None,"Partial ISE (m²·s)":None,
+            "Reason":message})
+    with st.expander(f"Failure inspection · {len(failure_rows)} incomplete controller cases"):
         if failure_rows:
             st.dataframe(pd.DataFrame(failure_rows),hide_index=True,use_container_width=True)
-        else:st.caption("No incomplete cases among the simulations so far.")
-    common_rmse_by_key={}
-    for p in PATHS:
-        for case in STARTS:
-            present=[(p,case,n) for n in CONTROLLERS if (p,case,n) in all_meta]
-            if not present:continue
-            horizons=[all_meta[key]["evaluated_s"] for key in present if all_meta[key]["evaluated_s"]>0]
-            if not horizons:continue
-            common=min(horizons)
-            for key in present:
-                common_rmse_by_key[key]=common_duration_rmse(runs[key],common)
-    rank=[]
-    for name in CONTROLLERS:
-        checked=[(p,c,name) for p in PATHS for c in STARTS if (p,c,name) in all_meta]
-        passed=[all_meta[key] for key in checked if all_meta[key]["success"]]
-        errors_count=sum((p,c,name) in failures for p in PATHS for c in STARTS)
-        rank.append({"Controller":name,"Attempted":len(checked)+errors_count,"Success / 25":len(passed),
-             "Successful mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed])) if passed else math.nan,
-             "Median success time (s)":float(np.median([m["success_s"] for m in passed])) if passed else math.nan,
-             "Mean common-duration RMSE (m)":float(np.mean([common_rmse_by_key[key] for key in checked
-                                                              if key in common_rmse_by_key])) if checked else math.nan,
-             "Singular":sum(all_meta[key]["status"]=="SINGULAR" for key in checked),
-             "Other failed/timeouts":sum(all_meta[key]["status"] in ("TIMEOUT","FAILED") for key in checked),
-             "Engine errors":errors_count})
-    ranking=pd.DataFrame(rank)
-    ranking=ranking.sort_values(["Success / 25","Successful mean RMSE (m)",
-                                  "Median success time (s)","Singular"],
-                                 ascending=[False,True,True,True],na_position="last")
+        else:
+            st.caption("No failed or incomplete cases in currently simulated results.")
+    ranks=[]
+    for code in CONTROLLERS:
+        checked=[(p,c,code) for p in PATHS for c in STARTS if (p,c,code) in all_meta]
+        passed=[all_meta[k] for k in checked if all_meta[k]["success"]]
+        errors_count=sum((p,c,code) in failures for p in PATHS for c in STARTS)
+        ranks.append({"Controller":nice(code),
+            "Completed / 25":len(passed),"Attempted":len(checked)+errors_count,
+            "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+                if passed else math.nan,
+            "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+                if passed else math.nan,
+            "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+                if passed else math.nan,
+            "Singular":sum(all_meta[k]["status"]=="SINGULAR" for k in checked),
+            "Timeout / other failure":sum(all_meta[k]["status"] in ("TIMEOUT","FAILED") for k in checked),
+            "Engine errors":errors_count})
+    ranking=pd.DataFrame(ranks).sort_values(
+        ["Completed / 25","Median T_s (s)","Mean RMSE (m)","Mean ISE (m²·s)","Singular"],
+        ascending=[False,True,True,True,True],na_position="last")
     st.subheader("Controller ranking")
-    st.caption("Rank order: successful experiment count first, then mean RMSE of successful runs, "
-               "then median success time and singularity count. Mean common-duration RMSE is a "
-               "separate, uncensored-duration diagnostic; it is NOT used to reward failed runs.")
+    st.caption("Priority: number of successful experiments, then shorter median T_s, "
+               "lower mean RMSE, lower mean ISE, and fewer singularities. "
+               "Accuracy metrics average successful runs only; point-goal error "
+               "and path cross-track error are different and are broken out below.")
     st.dataframe(ranking,hide_index=True,use_container_width=True)
     if len(all_meta)+len(failures)<25*len(CONTROLLERS):
         st.warning("Provisional ranking: fewer than 150 runs are available. "
-                   "Compare controllers only when they have run the same cases.")
+                   "Only compare controllers that ran the same experiments.")
     by_path=[]
     for p in PATHS:
-        for name in CONTROLLERS:
-            meta=[all_meta[(p,c,name)] for c in STARTS if (p,c,name) in all_meta]
-            successful=[m for m in meta if m["success"]]
-            by_path.append(dict(Path=NAMES[p],Controller=name,Attempted=len(meta),
-                               Successful=len(successful),
-                               **{"Mean successful RMSE (m)":round(float(np.mean([m["rmse_m"] for m in successful])),4)
-                                  if successful else math.nan}))
-    with st.expander("Success by path family",expanded=True):
+        for code in CONTROLLERS:
+            data=[all_meta[(p,c,code)] for c in STARTS
+                  if (p,c,code) in all_meta]
+            passed=[m for m in data if m["success"]]
+            by_path.append({"Path":NAMES[p],"Controller":nice(code),
+                 "Attempted":len(data),"Successful":len(passed),
+                 "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+                                   if passed else math.nan,
+                 "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+                                   if passed else math.nan,
+                 "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+                                   if passed else math.nan})
+    with st.expander("Breakdown by path family",expanded=True):
         st.dataframe(pd.DataFrame(by_path),hide_index=True,use_container_width=True)
-    csv=summary.to_csv(index=False).encode("utf-8")
-    st.download_button("Download 25 × 6 RMSE matrix CSV",data=csv,
-                       file_name="smc_25x6_rmse.csv",mime="text/csv")
-    st.download_button("Download controller ranking CSV",data=ranking.to_csv(index=False).encode("utf-8"),
-                       file_name="smc_controller_ranking.csv",mime="text/csv")
+    st.download_button("Download 25 × 6 result matrix CSV",
+        data=summary.to_csv(index=False).encode("utf-8"),
+        file_name="smc_25x6_Ts_RMSE_ISE.csv",mime="text/csv")
+    st.download_button("Download ranked controllers CSV",
+        data=ranking.to_csv(index=False).encode("utf-8"),
+        file_name="smc_controller_ranking.csv",mime="text/csv")
     if inspecting is not None:
-        with st.expander("Export inspected controller time histories",expanded=False):
-            st.download_button("Download inspected sampled history CSV",
-                  data=pd.DataFrame(inspecting.history).to_csv(index=False).encode("utf-8"),
-                  file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
-                  mime="text/csv")
+        with st.expander("Export inspected controller histories",expanded=False):
+            st.download_button("Download sampled time histories CSV",
+                data=pd.DataFrame(inspecting.history).to_csv(index=False).encode("utf-8"),
+                file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
+                mime="text/csv")
 
 st.caption("Model scope: kinematic differential drive with 100 RPM / 0.25 s wheel limits; "
            "the discrete robot-dependent waypoint is not a twice-differentiable feasible "
