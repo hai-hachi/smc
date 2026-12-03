@@ -31,5 +31,24 @@ jobs:
                   print(exc.message)
               raise SystemExit("Streamlit app smoke test failed")
           assert len(at.tabs) >= 6, "Expected six study tabs"
-          print("SMC Streamlit smoke test passed")
+          print("SMC Streamlit empty-session smoke test passed")
+          # Exercise all data-backed inspector tabs and the metric matrix.
+          import json
+          from dataclasses import asdict
+          from smc_lab.study import StudyConfig, simulate
+          study=StudyConfig()
+          at.session_state["study_signature"]=json.dumps(asdict(study),sort_keys=True)
+          at.session_state["study_runs"]={
+              ("straight","a","II.2"):
+                  simulate("straight","a","II.2",StudyConfig(duration=1.0))
+          }
+          at.session_state["inspect_path_name"]="straight"
+          at.session_state["inspect_position"]="a"
+          at.session_state["inspect_controller"]="II.2"
+          at.run(timeout=60)
+          if at.exception:
+              for exc in at.exception:
+                  print(exc.message)
+              raise SystemExit("Populated Streamlit inspector smoke test failed")
+          print("SMC Streamlit populated-inspector smoke test passed")
           PY
