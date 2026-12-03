@@ -20,7 +20,14 @@ st.caption('4 SMC laws × 4 start conditions × 4 paths · Python kinematic simu
 
 with st.sidebar:
     st.header('Experiment setup')
-    st.caption('Reference: PP circle intersection (only mode)')
+    mode_labels={
+        'Legacy: forward circle intersection':'legacy',
+        'Nav2 Jazzy: circle intersection':'nav2_jazzy',
+        'Nav2 Rolling: along-path lookahead':'nav2_rolling',
+    }
+    mode_name=st.selectbox('Carrot selector',tuple(mode_labels))
+    carrot_mode=mode_labels[mode_name]
+    st.caption('Nav2 selections reproduce geometry, not the full RPP controller.')
     path=st.selectbox('Path',PATHS,index=3)
     case=st.selectbox('Starting pose',tuple(CASES)+('Custom',),index=1)
     default=CASES.get(case,(0.,0.,0.))
@@ -30,7 +37,16 @@ with st.sidebar:
     st.subheader('Reference and dynamics')
     speed=st.slider('Nominal reference speed (m/s)',0.0,1.0,0.40,0.01)
     lookahead=st.slider('Lookahead L (m)',0.0,3.0,0.60,0.05,
-        help='Euclidean radius of the robot-centered circle used to select the forward path intersection.')
+        help='Euclidean radius for legacy/Jazzy; length along the remaining path for Rolling.')
+    with st.expander('Nav2 lookahead and path pruning',expanded=(carrot_mode != 'legacy')):
+        velocity_scaled=st.checkbox('Velocity-scaled lookahead',False,
+            disabled=(carrot_mode=='legacy'),
+            help='Uses actual applied linear speed from the previous iteration.')
+        lookahead_time=st.slider('Lookahead time (s)',0.1,5.0,1.5,0.1)
+        min_lookahead=st.slider('Minimum adaptive lookahead (m)',0.,3.,0.3,0.05)
+        max_lookahead=st.slider('Maximum adaptive lookahead (m)',0.,5.,0.9,0.05)
+        search_dist=st.slider('Closest-pose search distance (path m)',0.5,30.,10.,0.5)
+        local_extent=st.slider('Approx. local path extent (m)',1.,25.,10.,0.5)
     curvature_window=st.slider('3-point curvature half-window (m)',0.05,0.80,0.14,0.01,
         help='Samples the path at carrot arc lengths s-h, s, s+h to calculate a signed circumcircle curvature. Smaller h is more local but more sensitive to sampled geometry.')
     duration=st.slider('Duration (s)',5.,90.,30.,1.)
@@ -80,7 +96,11 @@ with st.sidebar:
         warmup=st.slider('RMSE warmup (s)',0.,15.,3.,0.5)
 
 cfg=Config(path=path,dx0=dx,dy0=dy,dtheta_deg=dth,
-    duration=duration,dt=dt,v_ref=speed,lookahead=lookahead,curvature_window=curvature_window,replan_time=(replan_time if replan_enabled else 0.),
+    duration=duration,dt=dt,v_ref=speed,lookahead=lookahead,carrot_mode=carrot_mode,
+    velocity_scaled_lookahead=velocity_scaled,lookahead_time=lookahead_time,
+    min_lookahead_dist=min_lookahead,max_lookahead_dist=max_lookahead,
+    nav2_max_search_dist=search_dist,nav2_local_extent=local_extent,
+    curvature_window=curvature_window,replan_time=(replan_time if replan_enabled else 0.),
     replan_offset=replan_offset,length=length,
     circle_radius=rad,zigzag_angle_deg=zz_ang,zigzag_leg=zz_leg,zigzag_turns=zz_turns,smooth_radius_min=smooth_min,smooth_radius_max=smooth_max,
     smooth_period=smooth_period,lambda_y=ly,lambda_x=lx,k_s=ks,k_x=kx,k_rho=krho,
@@ -98,7 +118,7 @@ st.info('The **truncated** laws deliberately omit omegaR and the full-law nonlin
     '**Boundary-layer switching is ' + ('ON' if cfg.use_saturation else 'OFF') + '**: '
     'angular switching = eta * sat(s / phi); full laws also regulate ex with eta_x * sat(ex / phi_x). '
     'Physical speed/acceleration clamps remain separate.')
-st.warning('The PP-circle target depends on the robot. Nominal vR and omegaR are feedforward, not the carrot\'s actual velocities. At sharp zigzag corners, the three-point window estimates a finite effective curvature even though exact curvature is undefined.')
+st.warning('The selected carrot depends on the robot. Nominal vR and omegaR come from three-point PATH curvature, not the carrot\'s actual velocities or RPP steering commands. Nav2 modes approximate pruning without TF, true costmap bounds, reverse cusps, goal handling or collision checking.')
 
 
 chosen=st.multiselect('Controllers to compare',CONTROLLERS,default=list(CONTROLLERS))
@@ -129,7 +149,7 @@ fig.update_layout(height=480,margin=dict(l=10,r=10,b=15,t=15),xaxis_title='X (m)
     legend=dict(orientation='h',y=-0.2),yaxis_scaleanchor='x',hovermode='closest')
 st.plotly_chart(fig,use_container_width=True)
 
-with st.expander('Inspect the PP lookahead circle and sampled curvature', expanded=True):
+with st.expander('Inspect lookahead geometry and Pure Pursuit curvature', expanded=True):
     names_available = [r.controller for r in runs if len(r.history['t'])]
     if names_available:
         selected = st.selectbox('Controller to inspect', names_available, key='pp_inspect_controller')
@@ -151,8 +171,8 @@ with st.expander('Inspect the PP lookahead circle and sampled curvature', expand
         demo = go.Figure()
         demo.add_trace(go.Scatter(x=inspect_path.x,y=inspect_path.y,mode='lines',
             line=dict(width=3,color='#87909f'),name='Planner path'))
-        demo.add_trace(go.Scatter(x=cx + lookahead * np.cos(a),
-            y=cy + lookahead * np.sin(a),mode='lines',
+        demo.add_trace(go.Scatter(x=cx + h['lookahead_effective'][i] * np.cos(a),
+            y=cy + h['lookahead_effective'][i] * np.sin(a),mode='lines',
             line=dict(color='#2563eb',width=2,dash='dash'),name='Lookahead circle'))
         demo.add_trace(go.Scatter(x=[cx,rx],y=[cy,ry],mode='lines',
             line=dict(color='#d97706',width=2),name='Carrot distance'))
@@ -167,11 +187,14 @@ with st.expander('Inspect the PP lookahead circle and sampled curvature', expand
         st.plotly_chart(demo,use_container_width=True)
         b1,b2,b3,b4 = st.columns(4)
         b1.metric('Robot–carrot distance',f"{h['carrot_radial_distance'][i]:.3f} m")
-        b2.metric('Circle radius',f'{lookahead:.3f} m')
-        b3.metric('Estimated curvature',f"{h['kappa_ref'][i]:+.3f} 1/m")
-        b4.metric('Nominal omegaR',f"{h['omegaR'][i]:+.3f} rad/s")
+        b2.metric('Lookahead setting',f"{h['lookahead_effective'][i]:.3f} m")
+        b3.metric('PATH curvature',f"{h['kappa_ref'][i]:+.3f} 1/m")
+        b4.metric('RPP carrot curvature',f"{h['kappa_pp'][i]:+.3f} 1/m")
+        st.caption(f"Mode: {mode_name}. Nominal omegaR = {h['omegaR'][i]:+.3f} rad/s uses PATH curvature, not Nav2 RPP steering curvature.")
         if bool(h['carrot_fallback'][i]):
-            st.info('No exact forward circle intersection at this timestep: the controller uses a fallback point.')
+            st.info('The selector used a first-pose, endpoint or no-intersection fallback.')
+        elif carrot_mode == 'nav2_rolling':
+            st.caption('Rolling lookahead is measured ALONG the path; radial robot-carrot distance can differ from the setting.')
 rows=[{'Controller':r.controller,**r.metrics} for r in runs]
 results=pd.DataFrame(rows)
 st.markdown('### Performance comparison')
@@ -218,13 +241,14 @@ with tab_ref:
         'The full SMC formulas currently receive **nominal** vR and omegaR, NOT these measured target rates.')
     st.plotly_chart(lines(runs,
         ['vR','omegaR','actual_ref_longitudinal','actual_ref_omega','actual_ref_lateral',
-         'kappa_ref','carrot_radial_distance','reference_s'],
+         'kappa_ref','kappa_pp','lookahead_effective','carrot_radial_distance','reference_s'],
         ['Nominal reference vR','Nominal angular feedforward omegaR',
          'Measured carrot longitudinal speed','Measured carrot angular rate',
          'Measured carrot lateral speed (unicycle mismatch)',
-         'Curvature estimated/known at reference','Euclidean robot–carrot distance',
-         'Reference path arc position'],
-        ['m/s','rad/s','m/s','rad/s','m/s','1/m','m','m']),use_container_width=True)
+         'Three-point PATH curvature (SMC feedforward)',
+         'Pure Pursuit CARROT curvature','Effective lookahead setting',
+         'Euclidean robot–carrot distance','Reference path arc position'],
+        ['m/s','rad/s','m/s','rad/s','m/s','1/m','1/m','m','m','m']),use_container_width=True)
 
 
 with tab_phase:
@@ -340,7 +364,7 @@ with st.expander('Download full data and save/replay comparison'):
 
 st.divider()
 st.markdown('### Batch benchmark (4 paths × 4 starting poses × 4 controllers)')
-st.caption('64 simulations using PP-circle references. See failing / singular runs rather than filtering them out.')
+st.caption('64 simulations with the selected lookahead mode. See failing / singular runs rather than filtering them out.')
 if st.button('Run all 64 cases',type='primary'):
     with st.spinner('Running benchmark...'):
         table=pd.DataFrame(batch(cfg))
