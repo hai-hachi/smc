@@ -223,6 +223,42 @@ with tab_setup:
     st.subheader("25 experiments: five paths × five initial poses")
     st.caption("Initial offsets are in the starting path's body frame. A closed path ends at its starting pose, "
                "but must complete one lap before reaching the goal can count as success.")
+    st.markdown("**Initial-pose diagram — offsets in the starting path frame**")
+    d=go.Figure()
+    d.add_trace(go.Scatter(x=[-2.6,1.0],y=[0.,0.],mode="lines",
+         line=dict(color="#94A3B8",dash="dot",width=1.5),showlegend=False))
+    d.add_trace(go.Scatter(x=[0.],y=[0.],mode="markers+text",
+         marker=dict(size=13,color="#0D9488",symbol="diamond"),
+         text=["Path start"],textposition="bottom right",name="Path origin"))
+    d.add_annotation(x=0.7,y=0.,ax=0.,ay=0.,axref="x",ayref="y",
+         arrowhead=3,arrowsize=1.2,arrowwidth=2,arrowcolor="#0D9488",
+         text="Forward path",font=dict(color="#0D9488",size=11))
+    color_case={"a":"#2563EB","b":"#A855F7","c":"#D97706",
+                "d":"#DC2626","e":"#0D9488"}
+    for name,(dx,dy,heading_deg) in STARTS.items():
+        color=color_case[name]
+        d.add_trace(go.Scatter(x=[dx],y=[dy],mode="markers",
+             marker=dict(size=12 if name!="e" else 7,color=color,
+                         symbol="circle" if name!="e" else "circle-open"),
+             name=f"{name}: x={dx:g}, y={dy:g}, heading={heading_deg:+g}°"))
+        heading=math.radians(heading_deg)
+        d.add_annotation(x=dx+0.30*math.cos(heading),
+                         y=dy+0.30*math.sin(heading),
+                         ax=dx,ay=dy,axref="x",ayref="y",
+                         text="",showarrow=True,arrowhead=3,
+                         arrowcolor=color,arrowwidth=2.4)
+        label_x=dx+(-0.3 if name=="e" else 0.12)
+        label_y=dy+(0.22 if name=="e" else -0.22 if name=="a" else 0.18)
+        d.add_annotation(x=label_x,y=label_y,text=f"<b>{name}</b>",
+                         showarrow=False,font=dict(size=13,color=color))
+    d.update_layout(xaxis_title="Longitudinal offset (m)",
+         yaxis_title="Lateral offset (m)",showlegend=True,
+         legend=dict(orientation="h",y=-0.25,font=dict(size=10)))
+    d.update_xaxes(range=[-2.8,1.1])
+    d.update_yaxes(range=[-1.5,1.5])
+    panel_plot(d,345,True,key="initial-pose-diagram")
+    st.caption("a and e share the same x/y position but face opposite directions. "
+               "Arrows show their initial headings relative to the path tangent.")
     colA,colB,colC=st.columns([1,1,4])
     colA.button("Select all 25",on_click=select_all,args=(True,),use_container_width=True)
     colB.button("Clear selection",on_click=select_all,args=(False,),use_container_width=True)
@@ -243,7 +279,8 @@ with tab_setup:
             st.markdown("**Case I · derivative-containing surfaces**" if controls[0]=="I.3" else
                         "**Case II · error-only surfaces**")
             for name in controls:
-                st.checkbox(name,key=f"controller_{name}",help=" / ".join(SURFACES[name]))
+                st.checkbox(nice(name),key=f"controller_{name}",
+                            help=f"LaTeX {name}: "+" / ".join(SURFACES[name]))
                 st.latex(r"s_1="+SURFACES[name][0]+r",\quad s_2="+SURFACES[name][1])
     st.info("This study uses exponential reaching only (no saturation term). The discrete carrot "
             "is not a smooth feasible reference, so surface Lyapunov proofs are theoretical rather "
@@ -260,7 +297,7 @@ with tab_setup:
             progress_widget=st.progress(0)
             progress_text=st.empty()
             for i,key in enumerate(todo):
-                progress_text.caption(f"Simulating {NAMES[key[0]]}/{key[1]} — {key[2]} ({i+1}/{len(todo)})")
+                progress_text.caption(f"Simulating {NAMES[key[0]]}/{key[1]} — {nice(key[2])} ({i+1}/{len(todo)})")
                 if key not in runs:
                     try:
                         runs[key]=simulate(*key,cfg)
