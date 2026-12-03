@@ -569,13 +569,20 @@ def evaluate(run: Run, position_tolerance:float|None=None,
     gd=run.fine["goal_distance"]
     heading=run.fine["heading_distance"]
     progress=run.fine["progress"]
-    valid=(gd<=pt)&(heading<=math.radians(ht))
+    # Fine histories use float32 for memory; comparisons get a tiny rounding
+    # tolerance. The simulator's actual goal-stop event is authoritative when
+    # scoring under its original physical stopping thresholds.
+    valid=(gd<=pt+1e-7)&(heading<=math.radians(ht)+1e-7)
     if run.path_data.closed:
-        # A closed path cannot succeed at the initial pose without completing a lap.
-        valid &= (progress >= 0.985*run.path_data.length)
+        valid &= (progress >= 0.985*run.path_data.length-1e-7)
     indices=np.flatnonzero(valid)
     success=bool(len(indices))
     idx=int(indices[0]) if success else len(gd)-1
+    same_threshold=(abs(pt-c.pos_tolerance)<=1e-12
+                    and abs(ht-c.heading_tolerance_deg)<=1e-12)
+    if same_threshold and math.isfinite(run.stop_time):
+        success=True
+        idx=min(len(gd)-1,max(0,int(round(run.stop_time/c.dt))))
     duration=idx*c.dt
     integral=float(run.fine["integral_e2"][idx])
     rmse=math.sqrt(integral/duration) if duration>0 else (float(gd[0]) if len(gd) else math.nan)
