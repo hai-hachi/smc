@@ -36,6 +36,15 @@ START_LABELS = {
     "e": "reverse heading",
 }
 CONTROLLERS = ("I.3", "I.4", "I.5", "II.2", "II.3", "II.4")
+CONTROLLER_LABELS = {
+    "I.3": "e_x-2nd order",
+    "I.4": "e_y-2nd order",
+    "I.5": "e_theta-2nd order",
+    "II.2": "e_x-1st order",
+    "II.3": "e_y-1st order",
+    "II.4": "e_theta-1st order",
+}
+
 SURFACES = {
     "I.3": (r"\dot e_x+c_xe_x", r"e_\theta+\lambda e_y"),
     "I.4": (r"\dot e_y+c_ye_y", r"e_\theta+\lambda e_x"),
@@ -69,6 +78,7 @@ class StudyConfig:
     duration: float = 90.0
     v_ref: float = 0.30
     lookahead: float = 0.60
+    limit_physical: bool = False  # rated wheel speed / acceleration envelope
     pos_tolerance: float = 0.10
     heading_tolerance_deg: float = 5.0
     c_x: float = 1.0
@@ -95,6 +105,8 @@ class StudyConfig:
             raise ValueError("Study fixes path pose resolution to <= 0.05 m")
         if self.v_ref < 0 or not math.isfinite(self.v_ref):
             raise ValueError("v_ref must be nonnegative")
+        if not isinstance(self.limit_physical, bool):
+            raise ValueError('limit_physical must be a boolean')
         if self.mu == 0 or not math.isfinite(self.mu):
             raise ValueError("mu must be nonzero")
         if not 0 < self.heading_tolerance_deg <= 180:
@@ -139,6 +151,7 @@ class Run:
     command_type: str = ""
     limit_fraction: float = 0.0
     carrot_jumps: int = 0
+    stop_time: float = math.nan
 
 
 def _chord_resample(polyline: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
@@ -331,22 +344,28 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
         dw_alg=(cfg.lam*vr*math.cos(eth)*deth-cfg.k_a**2*s2
                 -cfg.lam*wc*dex)/D
         dcv=Fx+ey*dw_alg+cfg.c_x*dex+cfg.k_d*s1
-        memory.vint=clamp(memory.vint+dcv*update_dt,-WHEEL_MAX_MPS,WHEEL_MAX_MPS)
+        memory.vint+=dcv*update_dt
+        if cfg.limit_physical:
+            memory.vint=clamp(memory.vint,-WHEEL_MAX_MPS,WHEEL_MAX_MPS)
         vc=memory.vint; method="integrated v_dot; direct omega"
     elif name=="I.4":
         s1=dey+cfg.c_y*ey;s2=eth+cfg.lam*ex
         if abs(ex)<cfg.singular_guard:raise SingularController("e_x near zero in omega_dot / e_x")
         dcw=(Fy+cfg.c_y*dey+cfg.k_d*s1)/ex
-        memory.wint=clamp(memory.wint+dcw*update_dt,
-                          -2*WHEEL_MAX_MPS/WHEEL_BASE_M,2*WHEEL_MAX_MPS/WHEEL_BASE_M)
+        memory.wint+=dcw*update_dt
+        if cfg.limit_physical:
+            memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
+                              2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
         vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+cfg.k_a*s2/cfg.lam
         method="direct v; integrated omega_dot"
     elif name=="I.5":
         s1=deth+cfg.c_theta*eth; s2=ex+cfg.mu*ey
         dcw=cfg.c_theta*deth+cfg.k_d*s1
-        memory.wint=clamp(memory.wint+dcw*update_dt,
-                          -2*WHEEL_MAX_MPS/WHEEL_BASE_M,2*WHEEL_MAX_MPS/WHEEL_BASE_M)
+        memory.wint+=dcw*update_dt
+        if cfg.limit_physical:
+            memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
+                              2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
         vc=vr*(math.cos(eth)+cfg.mu*math.sin(eth))+(ey-cfg.mu*ex)*wc+cfg.k_a*s2
         method="direct v; integrated omega_dot"
@@ -383,7 +402,7 @@ def _wheel_targets(v: float, w: float) -> tuple[float,float,bool]:
 
 @njit(cache=True)
 def _rk4_step(state: tuple[float,float,float,float,float],
-              a_left: float,a_right:float, dt:float) -> tuple[float,float,float,float,float]:
+              a_left: float,a_right:float, dt:float, limit_wheels:bool=True) -> tuple[float,float,float,float,float]:
     """Classical RK4 of chassis pose plus two accelerating wheel states."""
     x,y,th,ul,ur=state
     def f(theta,left,right):
@@ -396,8 +415,8 @@ def _rk4_step(state: tuple[float,float,float,float,float],
     return (x+dt*(k1x+2*k2x+2*k3x+k4x)/6,
             y+dt*(k1y+2*k2y+2*k3y+k4y)/6,
             th+dt*(k1th+2*k2th+2*k3th+k4th)/6,
-            clamp(ul+dt*a_left,-WHEEL_MAX_MPS,WHEEL_MAX_MPS),
-            clamp(ur+dt*a_right,-WHEEL_MAX_MPS,WHEEL_MAX_MPS))
+            clamp(ul+dt*a_left,-WHEEL_MAX_MPS,WHEEL_MAX_MPS) if limit_wheels else ul+dt*a_left,
+            clamp(ur+dt*a_right,-WHEEL_MAX_MPS,WHEEL_MAX_MPS) if limit_wheels else ur+dt*a_right)
 
 
 def simulate(path_name: str, start: str, controller: str,
@@ -429,6 +448,7 @@ def simulate(path_name: str, start: str, controller: str,
           "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
     hist={k:[] for k in keys}
     failure="";failure_time=math.nan
+    stop_time=math.nan
     cumulative_e2=0.0
     car=_reference(path,0,cfg.v_ref)
     current_cmd=dict(v_cmd=0.,w_cmd=0.,s1=math.nan,s2=math.nan,ex=math.nan,
@@ -452,7 +472,24 @@ def simulate(path_name: str, start: str, controller: str,
             cumulative_e2+=err_metric**2*cfg.dt
         for k,val in zip(fine_keys,(gdist,hdist,progress,cumulative_e2)):
             full[k].append(float(val))
-        if step%control_steps==0 and step<max_steps:
+        # Final-pose stop gate, not moving-carrot proximity.
+        # Test terminal body-frame ex, ey, etheta and require a completed
+        # lap on closed paths. Then cut both wheel commands immediately.
+        goal_ex,goal_ey,goal_eth=_error(x,y,theta,end_goal_x,end_goal_y,end_goal_heading)
+        lap_ok=not path.closed or progress>=0.985*path.length
+        goal_ok=(gdist<=cfg.pos_tolerance
+                 and abs(goal_ex)<=cfg.pos_tolerance
+                 and abs(goal_ey)<=cfg.pos_tolerance
+                 and abs(goal_eth)<=math.radians(cfg.heading_tolerance_deg)
+                 and lap_ok)
+        if goal_ok:
+            stop_time=t
+            state=(x,y,theta,0.0,0.0)
+            v=w=ul=ur=0.0
+            a_l=a_r=0.0
+            current_cmd.update(v_cmd=0.0,w_cmd=0.0,
+                               vdot_cmd=0.0,wdot_cmd=0.0)
+        if not goal_ok and step%control_steps==0 and step<max_steps:
             idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
@@ -473,14 +510,22 @@ def simulate(path_name: str, start: str, controller: str,
                 # The current step still appears in decimated history below.
                 current_cmd.update(v_cmd=float('nan'),w_cmd=float('nan'))
             if not failure:
-                target_l,target_r,speed_limited=_wheel_targets(
-                    current_cmd["v_cmd"],current_cmd["w_cmd"])
-                a_l=clamp((target_l-ul)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
-                a_r=clamp((target_r-ur)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
-                limited=bool(speed_limited or abs(target_l-ul)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10
-                             or abs(target_r-ur)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10)
+                if cfg.limit_physical:
+                    target_l,target_r,speed_limited=_wheel_targets(
+                        current_cmd["v_cmd"],current_cmd["w_cmd"])
+                    a_l=clamp((target_l-ul)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
+                    a_r=clamp((target_r-ur)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
+                    limited=bool(speed_limited or abs(target_l-ul)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10
+                                 or abs(target_r-ur)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10)
+                else:
+                    # Direct wheel velocity step; 1ms RK4 still integrates pose.
+                    target_l=current_cmd["v_cmd"]-0.5*WHEEL_BASE_M*current_cmd["w_cmd"]
+                    target_r=current_cmd["v_cmd"]+0.5*WHEEL_BASE_M*current_cmd["w_cmd"]
+                    state=(x,y,theta,target_l,target_r)
+                    a_l=a_r=0.0
+                    limited=False
                 limit_count+=int(limited);control_count+=1
-        if step%log_steps==0 or step==max_steps or failure:
+        if step%log_steps==0 or step==max_steps or failure or goal_ok:
             ex,ey,eth=_error(x,y,theta,car.x,car.y,car.heading)
             dex=car.v*math.cos(eth)-v+w*ey
             dey=car.v*math.sin(eth)-w*ex
@@ -501,10 +546,10 @@ def simulate(path_name: str, start: str, controller: str,
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
                     car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)
             for k,val in zip(keys,values):hist[k].append(float(val))
-        if failure:
+        if failure or goal_ok:
             break
         if step<max_steps:
-            state=_rk4_step(state,a_l,a_r,cfg.dt)
+            state=_rk4_step(state,a_l,a_r,cfg.dt,cfg.limit_physical)
             if not all(math.isfinite(z) for z in state) or any(abs(z)>1e5 for z in state[:3]):
                 failure="Nonfinite or diverging numerical state";failure_time=t+cfg.dt
                 break
@@ -512,7 +557,7 @@ def simulate(path_name: str, start: str, controller: str,
                {k:np.asarray(v,dtype=np.float64) for k,v in hist.items()},
                {k:np.asarray(v,dtype=np.float32) for k,v in full.items()},
                failure,failure_time,current_cmd["command_type"],
-               limit_count/max(1,control_count),carrot_jumps)
+               limit_count/max(1,control_count),carrot_jumps,stop_time)
 
 
 def evaluate(run: Run, position_tolerance:float|None=None,
@@ -524,13 +569,20 @@ def evaluate(run: Run, position_tolerance:float|None=None,
     gd=run.fine["goal_distance"]
     heading=run.fine["heading_distance"]
     progress=run.fine["progress"]
-    valid=(gd<=pt)&(heading<=math.radians(ht))
+    # Fine histories use float32 for memory; comparisons get a tiny rounding
+    # tolerance. The simulator's actual goal-stop event is authoritative when
+    # scoring under its original physical stopping thresholds.
+    valid=(gd<=pt+1e-7)&(heading<=math.radians(ht)+1e-7)
     if run.path_data.closed:
-        # A closed path cannot succeed at the initial pose without completing a lap.
-        valid &= (progress >= 0.985*run.path_data.length)
+        valid &= (progress >= 0.985*run.path_data.length-1e-7)
     indices=np.flatnonzero(valid)
     success=bool(len(indices))
     idx=int(indices[0]) if success else len(gd)-1
+    same_threshold=(abs(pt-c.pos_tolerance)<=1e-12
+                    and abs(ht-c.heading_tolerance_deg)<=1e-12)
+    if same_threshold and math.isfinite(run.stop_time):
+        success=True
+        idx=min(len(gd)-1,max(0,int(round(run.stop_time/c.dt))))
     duration=idx*c.dt
     integral=float(run.fine["integral_e2"][idx])
     rmse=math.sqrt(integral/duration) if duration>0 else (float(gd[0]) if len(gd) else math.nan)
@@ -541,6 +593,7 @@ def evaluate(run: Run, position_tolerance:float|None=None,
             "evaluated_s":duration,"rmse_m":rmse,"final_goal_error_m":float(gd[idx]),
             "final_heading_error_deg":float(math.degrees(heading[idx])),
             "failure":run.failure,"post_success_failure":bool(success and run.failure),
+            "ise_m2s":integral,"settling_s":duration if success else math.nan,
             "carrot_jumps":run.carrot_jumps,
             "limited_pct":100*run.limit_fraction}
 
@@ -552,8 +605,3 @@ def cumulative_rmse(run:Run) -> tuple[np.ndarray,np.ndarray]:
     rmse[0]=float(run.fine["goal_distance"][0]) if run.path=="point" else float(run.history["cross_track"][0])
     return t,rmse
 
-
-def common_duration_rmse(run:Run,t_end:float) -> float:
-    last=min(len(run.fine["integral_e2"])-1,int(t_end/run.config.dt))
-    if last<=0:return math.nan
-    return math.sqrt(float(run.fine["integral_e2"][last])/(last*run.config.dt))

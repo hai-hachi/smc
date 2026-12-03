@@ -1,6 +1,6 @@
 # SMC Differential-Drive Control Study
 
-A reproducible six-controller study for the mathematical designs in [`docs/smc_math.tex`](docs/smc_math.tex). The Streamlit app implements **25 path/initial-pose experiments**, sampled **5 cm** reference paths, **1 ms RK4** motion integration, goal-based success metrics, linked trajectory/carrot inspection, and a **25 × 6 RMSE/failure matrix**.
+A reproducible six-controller study for the mathematical designs in [`docs/smc_math.tex`](docs/smc_math.tex). The Streamlit app implements **25 path/initial-pose experiments**, sampled **5 cm** reference paths, **1 ms RK4** motion integration, goal-based success metrics, linked trajectory/carrot inspection, and a **25 × 6 color-coded T_s / RMSE / ISE matrix**, including failed runs.
 
 ## Start the lab
 
@@ -21,12 +21,12 @@ The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibil
 
 ## Six tabs
 
-1. **Experiments** — Select any of the 25 path/initial-pose combinations in a 5 × 5 checkbox matrix; choose any of the six controllers; tune positive surface/reaching gains; run the selection or all 150 combinations.
-2. **Path & Carrot** — Inspect every sampled path pose, selected carrot waypoint, two curvature neighbors, 0.6 m lookahead circle, time-history slider, and the nominal `vR`, `omegaR`, `kappaR` along the path and over time.
-3. **Trajectory Inspector** — Equal-axis overlay of the six robot paths, inspected robot/carrot at shared time, goal tolerance circle, and run outcome.
-4. **Controller Analysis** — Tracking-error histories, actual/requested velocities, acceleration outputs for derivative controllers, sliding variables, singular denominators, and observed-vs-ideal phase portraits.
-5. **RMSE & Convergence** — Final-goal distance vs time, signed cross-track error with adjustable inspection zone, cumulative RMSE curves, first valid success, and common-duration RMSE for matched runs.
-6. **Final Summary** — Full 25-row × 6-controller RMSE matrix, with incomplete failed-run RMSE explicitly marked; select a cell to inspect its trajectory. Success-first controller ranking, path-family scores, and CSV exports.
+1. **Experiments** — A five-start-pose diagram above the 5 × 5 checkbox matrix; six renamed controller selections; surface/reaching gains; run selected cases or all 150 combinations.
+2. **Path & Carrot** — Inspect 5 cm points, carrot and curvature neighbors, lookahead circle and nominal reference rates with a linked history slider. Stable Plotly views preserve zoom while scrubbing.
+3. **Trajectory Inspector** — Gridded equal-scale overlay of all six trajectories, time-linked robot/carrot, goal radius, and T_s / RMSE / ISE. Path and starting position have separate dropdowns.
+4. **Controller Analysis** — Gridded error/velocity/surface histories, labeled singularity plots with guard lines, gridded equal-axis error and (s1,s2) phase portraits, origins and current slider-linked points, and observed-vs-ideal surface rates.
+5. **RMSE & Convergence** — Goal distance, signed cross-track zone, cumulative RMSE, cumulative ISE, and settling time T_s (first valid terminal arrival). No common-time RMSE.
+6. **Final Summary** — Every one of 25 × 6 cells is split into three colored T_s/RMSE/ISE boxes; failed and unfinished runs retain partial scores with explicit status. Interactive selection grid opens the inspected run; rankings prioritize success count then T_s, RMSE, ISE.
 
 ### Simulated paths
 
@@ -78,27 +78,61 @@ All six follow the **exponential** reaching law `s_dot = -k*s` with no saturatio
 
 | Design | `s1` | `s2` | Input reconstruction | Mathematical concern |
 |---|---|---|---|---|
-| I.3 | `e_x_dot+c_x*e_x` | `e_theta+lambda*e_y` | Integrated `v_dot`; direct `omega` | `1+lambda*e_x=0` |
-| I.4 | `e_y_dot+c_y*e_y` | `e_theta+lambda*e_x` | Direct `v`; integrated `omega_dot` | `e_x=0` singular at origin |
-| I.5 | `e_theta_dot+c_theta*e_theta` | `e_x+mu*e_y` | Direct `v`; integrated `omega_dot` | Internal offset can remain |
-| II.2 | `e_x` | `e_theta+lambda*e_y` | Direct `v,omega` | `1+lambda*e_x=0` |
-| II.3 | `e_y` | `e_theta+lambda*e_x` | Direct `v,omega` | `e_x=0` singular at origin |
-| II.4 | `e_theta` | `e_y+mu*e_x` | Direct `v,omega` | Internal offset can remain |
+| e_x-2nd order (I.3) | `e_x_dot+c_x*e_x` | `e_theta+lambda*e_y` | Integrated `v_dot`; direct `omega` | `1+lambda*e_x=0` |
+| e_y-2nd order (I.4) | `e_y_dot+c_y*e_y` | `e_theta+lambda*e_x` | Direct `v`; integrated `omega_dot` | `e_x=0` singular at origin |
+| e_theta-2nd order (I.5) | `e_theta_dot+c_theta*e_theta` | `e_x+mu*e_y` | Direct `v`; integrated `omega_dot` | Internal offset can remain |
+| e_x-1st order (II.2) | `e_x` | `e_theta+lambda*e_y` | Direct `v,omega` | `1+lambda*e_x=0` |
+| e_y-1st order (II.3) | `e_y` | `e_theta+lambda*e_x` | Direct `v,omega` | `e_x=0` singular at origin |
+| e_theta-1st order (II.4) | `e_theta` | `e_y+mu*e_x` | Direct `v,omega` | Internal offset can remain |
 
 Derivative-input channels are **integrated into velocity commands** at each 10 ms high-level update. They are not replaced by an unrelated velocity controller. At a reference-point change, the nominal reference derivatives are held constant between switches (zero derivative between jumps), so exact smooth-reaching identities cannot be asserted across discontinuities. The underlying robot pose and wheel velocities evolve via classical RK4 every **1 ms**.
 
-All commands pass through **shared physical wheel-space limits** taken from the SCROBOT tracking lab: wheel radius 0.05 m, center separation 0.42 m, max 100 RPM per wheel, and 0–100 RPM acceleration in 0.25 s. This produces 0.5236 m/s maximum tangential wheel speed and approximately 2.0944 m/s² maximum wheel tangential acceleration. These are neither an artificial slowdown nor a claim that the ideal reaching equations remain exact under saturation. If a controller's inverse denominator approaches zero, the run is marked `SINGULAR` instead of substituting an artificial epsilon into the control equation.
+Physical wheel-space limits are now **OPTIONAL and OFF BY DEFAULT**. When enabled, every
+controller obeys the SCROBOT wheel envelope: wheel radius 0.05 m, separation
+0.42 m, 100 RPM per wheel (maximum wheel speed 0.5236 m/s), and 0–100 RPM
+in 0.25 s (approximately 2.0944 m/s² wheel acceleration). With the checkbox
+off, wheel velocity commands take effect without speed/acceleration saturation;
+the robot pose still integrates by 1 ms RK4. In either mode, singularity guards
+remain active: no division-by-zero epsilon is substituted.
 
-## RMSE and scoring
+When the robot enters the **FINAL pose** tolerance (goal position within radius,
+body-frame terminal |e_x| and |e_y| within that radius, and |e_theta| within
+heading tolerance), and a closed path has completed at least 98.5% of a lap,
+the simulation immediately **sets v=omega=0, both wheel velocities to zero,
+and ends the run**. This is a terminal stop, not endpoint speed scaling.
+Changing goal tolerances affects the simulation's stopping time, so Streamlit
+clears stored runs and requires resimulation when those thresholds change.
 
-For a nonpoint path, the instantaneous error is the shortest **Euclidean distance to its finite path polyline**, including its endpoints. For the point test, the error is Euclidean distance to the fixed pose. Signed cross-track in the inspector is a *different lateral diagnostic*, and it may differ from the finite-polyline distance outside path endpoints.
+## RMSE, ISE, and settling-time comparison
+
+For a nonpoint path, the instant error is shortest **Euclidean distance to the
+finite polyline** (including endpoints), not robot-to-carrot e_x or e_y.
+The point experiment instead uses target-position distance.
 
 \[
-\mathrm{RMSE}_{[0,T]}=\sqrt{\frac{1}{T}\int_0^T e_{\mathrm{path}}^2(t)\,\mathrm dt}.
+\mathrm{RMSE}(T_s)=\sqrt{\frac{1}{T_s}\int_0^{T_s}e^2(t)\,dt},
+\qquad
+\mathrm{ISE}(T_s)=\int_0^{T_s}e^2(t)\,dt
+=T_s\,\mathrm{RMSE}^2.
 \]
 
-We integrate the squared error at the full **1 ms physics resolution**, even though chart histories are stored at **20 ms** for responsiveness. For each controller, the main score stops at the **first** time its distance and heading are within configurable goal tolerances; closed-loop tests also require **98.5% of a lap** before success is eligible. The default goal tolerances are **0.10 m** and **5°**. Physical motion continues until the configured simulation duration to support later tolerance re-evaluation without rerunning the simulation.
+The integrals use all **1 ms RK4 samples** (20 ms histories are for plotting
+only). A successful run reports first terminal-entry **settling time** T_s,
+RMSE and ISE, and stops its motors immediately. Initial runs must satisfy a
+0.10 m final-goal radius and a 5° heading tolerance; closed paths also require
+at least 98.5% progress before success is allowed.
 
-A singular controller or numerical failure is terminated and its accumulated RMSE is **censored** at the termination time. A timeout likewise has a full-duration but unsuccessful RMSE. These cells remain visible in the 25 × 6 summary, marked with an asterisk/status code. Rankings prioritize **number of successful experiments** first; incomplete failed-run RMSE is never treated as a successful score. A second statistic compares all controllers over the shortest common evaluated time window.
+If a controller becomes singular, diverges or times out, RMSE and ISE are
+**partial/censored** at the last sample, T_s is undefined, and the final
+matrix marks the failure. These failed scores are not ranked as successes.
+The 25 × 6 matrix renders three colored boxes per experiment/controller:
+green denotes the best *successful* value within that experiment, amber a
+timeout, and red a failure. A separate interactive table selects the run for
+Tabs 2–5.
 
-The `st.dataframe` cell-selection interface requires modern Streamlit (`>=1.56`).
+Ranking prioritizes (1) successful experiments out of 25, (2) median T_s,
+(3) successful-run mean RMSE, (4) successful-run mean ISE, then singularity
+count. Because point-goal and path-cross-track errors differ, success and
+accuracy are also reported by path family. No common-time RMSE is shown.
+
+The `st.dataframe` single-cell selection interface requires Streamlit `>=1.56`.

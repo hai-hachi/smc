@@ -9,6 +9,7 @@ from dataclasses import asdict
 import io
 import json
 import math
+import html
 
 import numpy as np
 import pandas as pd
@@ -16,10 +17,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from smc_lab.study import (
-    CONTROLLERS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
+    CONTROLLERS, CONTROLLER_LABELS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
     WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
     make_path, start_pose, simulate, evaluate, cumulative_rmse,
-    common_duration_rmse,
 )
 
 st.set_page_config(page_title="SMC · 25-case Controller Study", page_icon="📐", layout="wide")
@@ -36,20 +36,23 @@ PALETTE = {
 }
 NAMES={"point":"Point", "straight":"Straight", "square":"Square",
        "circle":"Circle", "sine":"Sine"}
+DISPLAY_TO_CODE = {v:k for k,v in CONTROLLER_LABELS.items()}
+def nice(code:str) -> str:
+    return CONTROLLER_LABELS.get(code,code)
 
 
 # ---- Session state and stable UI callbacks ----
 def _summary_cell_callback():
-    """Run before rerender so inspector selectboxes can adopt the selection."""
+    """Load a clicked summary cell in all four inspection tabs."""
     event=st.session_state.get("rmse_summary_selection",{})
     cells=event.get("selection",{}).get("cells",[])
     if not cells:return
     row,column=cells[0]
-    if column not in CONTROLLERS or not 0<=row<25:return
-    path=PATHS[row//5]
-    case=tuple(STARTS)[row%5]
-    st.session_state.inspect_experiment=f"{NAMES[path]} / {case}"
-    st.session_state.inspect_controller=column
+    code=DISPLAY_TO_CODE.get(column,column)
+    if code not in CONTROLLERS or not 0<=row<25:return
+    st.session_state.inspect_path_name=PATHS[row//5]
+    st.session_state.inspect_position=tuple(STARTS)[row%5]
+    st.session_state.inspect_controller=code
 
 if "study_runs" not in st.session_state:
     st.session_state.study_runs = {}
@@ -57,8 +60,10 @@ if "study_failures" not in st.session_state:
     st.session_state.study_failures = {}
 if "study_signature" not in st.session_state:
     st.session_state.study_signature = None
-if "inspect_experiment" not in st.session_state:
-    st.session_state.inspect_experiment = "Straight / a"
+if "inspect_path_name" not in st.session_state:
+    st.session_state.inspect_path_name = "straight"
+if "inspect_position" not in st.session_state:
+    st.session_state.inspect_position = "a"
 if "inspect_controller" not in st.session_state:
     st.session_state.inspect_controller = "II.2"
 for path in PATHS:
@@ -83,18 +88,25 @@ def selected_controllers():
 
 
 def sig_for(cfg:StudyConfig):
-    # Changing scoring tolerances must not invalidate previously computed dynamics.
-    d=asdict(cfg)
-    d.pop("pos_tolerance");d.pop("heading_tolerance_deg")
-    return json.dumps(d,sort_keys=True)
+    # Stop tolerances now affect dynamics, so invalidate saved runs on changes.
+    return json.dumps(asdict(cfg),sort_keys=True)
 
 
-def panel_plot(fig:go.Figure,height:int=460,equal:bool=False):
+def panel_plot(fig:go.Figure,height:int=460,equal:bool=False,key:str|None=None):
+    """Gridded Plotly chart with persistent client zoom across slider reruns."""
     fig.update_layout(height=height,margin=dict(l=12,r=10,t=28,b=28),
-                      legend=dict(orientation="h",y=-0.24),hovermode="closest")
+                      legend=dict(orientation="h",y=-0.24),
+                      hovermode="closest",uirevision=key or "smc-shared")
+    fig.update_xaxes(showgrid=True,gridcolor="rgba(110,125,145,0.23)",
+                     zeroline=True,zerolinecolor="rgba(120,135,155,0.5)")
+    fig.update_yaxes(showgrid=True,gridcolor="rgba(110,125,145,0.23)",
+                     zeroline=True,zerolinecolor="rgba(120,135,155,0.5)")
     if equal:
         fig.update_yaxes(scaleanchor="x",scaleratio=1)
-    st.plotly_chart(fig,use_container_width=True)
+    if key is not None:
+        st.plotly_chart(fig,use_container_width=True,key=key)
+    else:
+        st.plotly_chart(fig,use_container_width=True)
 
 
 def sample_line(x,y,name,color,dash=None):
@@ -123,7 +135,9 @@ with st.sidebar:
     with st.expander("Success criteria", expanded=True):
         pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01)
         yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.)
-        st.caption("Closed paths must also complete at least 98.5% of one lap.")
+        st.caption("At the final pose, stop the robot immediately (v=ω=0). "
+                   "Closed paths also require 98.5% of a lap. "
+                   "Changing tolerances requires resimulation.")
     with st.expander("SMC surface coefficients",expanded=False):
         cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05)
         cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05)
@@ -138,10 +152,14 @@ with st.sidebar:
         kth=st.number_input("k_theta",min_value=0.1,max_value=12.,value=1.8,step=0.1)
         ks=st.number_input("k_s",min_value=0.1,max_value=12.,value=2.0,step=0.1)
         guard=st.number_input("Singularity guard |denominator|",0.0001,0.1,0.01,0.001,format="%.4f")
-    st.caption(f"Motor envelope: {WHEEL_MAX_RPM:.0f} RPM, {WHEEL_MAX_MPS:.3f} m/s per wheel, "
-               f"{WHEEL_ACCEL_MAX:.3f} m/s² wheel acceleration, {WHEEL_BASE_M:.3f} m track.")
+    limit_physical=st.checkbox("Enable physical velocity and acceleration limits",
+                               value=False,key="limit_physical",
+                               help="Default off: unconstrained differential-drive velocities; singularity checks still apply.")
+    st.caption(f"Motor ratings: {WHEEL_MAX_RPM:.0f} RPM; {WHEEL_MAX_MPS:.3f} m/s per wheel; "
+               f"{WHEEL_ACCEL_MAX:.3f} m/s²; wheelbase {WHEEL_BASE_M:.3f} m.")
 
 cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
+                limit_physical=limit_physical,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
                 k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
@@ -156,7 +174,7 @@ if st.session_state.study_signature != signature:
     if st.session_state.study_signature is not None:
         st.session_state.study_runs={}
         st.session_state.study_failures={}
-        st.info("Simulation parameters changed. Prior run results were cleared; tolerance changes do not clear results.")
+        st.info("Simulation settings or stopping tolerances changed; rerun cases for valid results.")
     st.session_state.study_signature=signature
 runs:dict[tuple[str,str,str],Run]=st.session_state.study_runs
 failures:dict[tuple[str,str,str],str]=st.session_state.study_failures
@@ -167,21 +185,23 @@ completed=len(runs)
 st.caption(f"Saved results in this session: **{completed}/150** controller runs. "
            f"Current selection: {len(selected)} experiments × {len(active_controllers)} controllers.")
 
-# Inspector selection is available throughout all six tabs.
-exp_labels=[f"{NAMES[p]} / {c}" for p in PATHS for c in STARTS]
+# Inspector: split the old combined choice into path and starting-position menus.
 with st.container():
-    cols=st.columns([3,2,4])
+    cols=st.columns([2.1,1.8,2.6,4])
     with cols[0]:
-        selected_exp=st.selectbox("Inspect experiment",exp_labels,key="inspect_experiment")
+        inspect_path=st.selectbox("Inspect path",PATHS,
+             format_func=lambda p:NAMES[p],key="inspect_path_name")
     with cols[1]:
-        inspect_controller=st.selectbox("Inspect controller",CONTROLLERS,key="inspect_controller")
-    pp_label,cc=selected_exp.split(" / ")
-    inspect_path=next(k for k,v in NAMES.items() if v==pp_label)
+        cc=st.selectbox("Inspect starting position",tuple(STARTS),
+             format_func=lambda c:f"{c} · {START_LABELS[c]}",key="inspect_position")
+    with cols[2]:
+        inspect_controller=st.selectbox("Inspect controller",CONTROLLERS,
+             format_func=nice,key="inspect_controller")
     inspect_key=(inspect_path,cc,inspect_controller)
     inspecting=runs.get(inspect_key)
-    with cols[2]:
+    with cols[3]:
         if inspecting is None:
-            st.caption("Run this experiment in Tab 1 to enable synchronized history inspection.")
+            st.caption("Run this case from Tab 1 to enable linked history inspection.")
             inspect_t=0.0
         else:
             max_t=float(inspecting.history["t"][-1]);step=float(cfg.log_dt)
@@ -189,8 +209,8 @@ with st.container():
             prior=float(st.session_state.get("inspect_time",0.))
             if prior>upper:st.session_state.inspect_time=upper
             inspect_t=st.slider("Linked robot / carrot history time (s)",0.,upper,
-                                min(5.,upper) if "inspect_time" not in st.session_state else st.session_state.inspect_time,
-                                step,key="inspect_time")
+                 min(5.,upper) if "inspect_time" not in st.session_state
+                 else st.session_state.inspect_time,step,key="inspect_time")
 
 # Always keep tab names and order stable.
 tab_setup,tab_carrot,tab_trajectory,tab_control,tab_rmse,tab_summary=st.tabs([
@@ -203,6 +223,42 @@ with tab_setup:
     st.subheader("25 experiments: five paths × five initial poses")
     st.caption("Initial offsets are in the starting path's body frame. A closed path ends at its starting pose, "
                "but must complete one lap before reaching the goal can count as success.")
+    st.markdown("**Initial-pose diagram — offsets in the starting path frame**")
+    d=go.Figure()
+    d.add_trace(go.Scatter(x=[-2.6,1.0],y=[0.,0.],mode="lines",
+         line=dict(color="#94A3B8",dash="dot",width=1.5),showlegend=False))
+    d.add_trace(go.Scatter(x=[0.],y=[0.],mode="markers+text",
+         marker=dict(size=13,color="#0D9488",symbol="diamond"),
+         text=["Path start"],textposition="bottom right",name="Path origin"))
+    d.add_annotation(x=0.7,y=0.,ax=0.,ay=0.,axref="x",ayref="y",
+         arrowhead=3,arrowsize=1.2,arrowwidth=2,arrowcolor="#0D9488",
+         text="Forward path",font=dict(color="#0D9488",size=11))
+    color_case={"a":"#2563EB","b":"#A855F7","c":"#D97706",
+                "d":"#DC2626","e":"#0D9488"}
+    for name,(dx,dy,heading_deg) in STARTS.items():
+        color=color_case[name]
+        d.add_trace(go.Scatter(x=[dx],y=[dy],mode="markers",
+             marker=dict(size=12 if name!="e" else 7,color=color,
+                         symbol="circle" if name!="e" else "circle-open"),
+             name=f"{name}: x={dx:g}, y={dy:g}, heading={heading_deg:+g}°"))
+        heading=math.radians(heading_deg)
+        d.add_annotation(x=dx+0.30*math.cos(heading),
+                         y=dy+0.30*math.sin(heading),
+                         ax=dx,ay=dy,axref="x",ayref="y",
+                         text="",showarrow=True,arrowhead=3,
+                         arrowcolor=color,arrowwidth=2.4)
+        label_x=dx+(-0.3 if name=="e" else 0.12)
+        label_y=dy+(0.22 if name=="e" else -0.22 if name=="a" else 0.18)
+        d.add_annotation(x=label_x,y=label_y,text=f"<b>{name}</b>",
+                         showarrow=False,font=dict(size=13,color=color))
+    d.update_layout(xaxis_title="Longitudinal offset (m)",
+         yaxis_title="Lateral offset (m)",showlegend=True,
+         legend=dict(orientation="h",y=-0.25,font=dict(size=10)))
+    d.update_xaxes(range=[-2.8,1.1])
+    d.update_yaxes(range=[-1.5,1.5])
+    panel_plot(d,345,True,key="initial-pose-diagram")
+    st.caption("a and e share the same x/y position but face opposite directions. "
+               "Arrows show their initial headings relative to the path tangent.")
     colA,colB,colC=st.columns([1,1,4])
     colA.button("Select all 25",on_click=select_all,args=(True,),use_container_width=True)
     colB.button("Clear selection",on_click=select_all,args=(False,),use_container_width=True)
@@ -223,7 +279,8 @@ with tab_setup:
             st.markdown("**Case I · derivative-containing surfaces**" if controls[0]=="I.3" else
                         "**Case II · error-only surfaces**")
             for name in controls:
-                st.checkbox(name,key=f"controller_{name}",help=" / ".join(SURFACES[name]))
+                st.checkbox(nice(name),key=f"controller_{name}",
+                            help=f"LaTeX {name}: "+" / ".join(SURFACES[name]))
                 st.latex(r"s_1="+SURFACES[name][0]+r",\quad s_2="+SURFACES[name][1])
     st.info("This study uses exponential reaching only (no saturation term). The discrete carrot "
             "is not a smooth feasible reference, so surface Lyapunov proofs are theoretical rather "
@@ -240,7 +297,7 @@ with tab_setup:
             progress_widget=st.progress(0)
             progress_text=st.empty()
             for i,key in enumerate(todo):
-                progress_text.caption(f"Simulating {NAMES[key[0]]}/{key[1]} — {key[2]} ({i+1}/{len(todo)})")
+                progress_text.caption(f"Simulating {NAMES[key[0]]}/{key[1]} — {nice(key[2])} ({i+1}/{len(todo)})")
                 if key not in runs:
                     try:
                         runs[key]=simulate(*key,cfg)
@@ -295,7 +352,12 @@ with tab_carrot:
     fig.add_trace(go.Scatter(x=[rx,path.xy[carrot_i,0]],y=[ry,path.xy[carrot_i,1]],
              mode="lines",line=dict(color="#F59E0B",dash="dash"),name="Robot → carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
-    panel_plot(fig,530,True)
+    all_x=np.r_[path.xy[:,0],h["x"]] if h is not None else path.xy[:,0]
+    all_y=np.r_[path.xy[:,1],h["y"]] if h is not None else path.xy[:,1]
+    pad=max(0.3,cfg.lookahead+0.15)
+    fig.update_xaxes(range=[float(np.min(all_x))-pad,float(np.max(all_x))+pad])
+    fig.update_yaxes(range=[float(np.min(all_y))-pad,float(np.max(all_y))+pad])
+    panel_plot(fig,530,True,key=f"carrot-geometry-{inspect_path}-{cc}-{inspect_controller}")
     c1,c2,c3,c4=st.columns(4)
     c1.metric("Carrot waypoint",f"#{carrot_i}")
     c2.metric("Three-point curvature",f"{path.kappa[carrot_i]:+.3f} 1/m")
@@ -309,7 +371,7 @@ with tab_carrot:
     fig.add_trace(sample_line(path.arc,np.full(len(path.arc),path_rate),"vR along path (m/s)","#0D9488"))
     fig.add_trace(sample_line(path.arc,path_rate*path.kappa,"ωR along path (rad/s)","#DC2626"))
     fig.update_layout(xaxis_title="Discrete path arc length s (m)",yaxis_title="Reference speed")
-    panel_plot(fig,320)
+    panel_plot(fig,320,key=f"carrot-path-reference-{inspect_path}")
     if inspecting is not None:
         fig=go.Figure()
         fig.add_trace(sample_line(h["t"],h["vR"],"vR(t)","#0D9488"))
@@ -317,7 +379,7 @@ with tab_carrot:
         fig.add_trace(sample_line(h["t"],h["kappaR"],"κR(t) 1/m","#9333EA"))
         fig.add_vline(x=inspect_t,line_dash="dash",line_color="#64748B")
         fig.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Nominal reference")
-        panel_plot(fig,350)
+        panel_plot(fig,350,key=f"carrot-reference-history-{inspect_path}-{cc}-{inspect_controller}")
         st.caption(f"Discrete carrot index changes observed: {inspecting.carrot_jumps}. "
                    "The nominal vR and ωR are **not the true derivatives** of a robot-dependent carrot; "
                    "carrot switches create nonsmooth reference events.")
@@ -335,10 +397,10 @@ with tab_trajectory:
                 marker=dict(size=11,color="#0D9488",symbol="diamond"),name="Lap start / goal"))
     for rr in chosen_runs:
         hh=rr.history
-        fig.add_trace(sample_line(hh["x"],hh["y"],rr.controller,PALETTE[rr.controller]))
+        fig.add_trace(sample_line(hh["x"],hh["y"],nice(rr.controller),PALETTE[rr.controller]))
         fig.add_trace(go.Scatter(x=[hh["x"][-1]],y=[hh["y"][-1]],mode="markers",
                 marker=dict(size=8,color=PALETTE[rr.controller],symbol="x"),
-                showlegend=False,name=rr.controller+" end"))
+                showlegend=False,name=nice(rr.controller)+" end"))
     # All cases use pose-tolerance at final waypoint.
     goal=path.xy[-1]
     angle=np.linspace(0,2*math.pi,120)
@@ -348,18 +410,25 @@ with tab_trajectory:
         hh=inspecting.history;i=int(np.argmin(np.abs(hh["t"]-inspect_t)))
         fig.add_trace(go.Scatter(x=[hh["x"][i]],y=[hh["y"][i]],mode="markers",
             marker=dict(size=14,color=PALETTE[inspect_controller],symbol="triangle-up"),
-            name=f"{inspect_controller} @ {hh['t'][i]:.2f}s"))
+            name=f"{nice(inspect_controller)} · current"))
         fig.add_trace(go.Scatter(x=[hh["carrot_x"][i]],y=[hh["carrot_y"][i]],mode="markers",
             marker=dict(size=12,color="#F59E0B"),name="Carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
-    panel_plot(fig,580,True)
+    xbounds=[path.xy[:,0]];ybounds=[path.xy[:,1]]
+    for rr in chosen_runs:
+        xbounds.append(rr.history["x"]);ybounds.append(rr.history["y"])
+    all_x=np.concatenate(xbounds);all_y=np.concatenate(ybounds)
+    pad=max(0.3,pos_tol+0.35)
+    fig.update_xaxes(range=[float(np.min(all_x))-pad,float(np.max(all_x))+pad])
+    fig.update_yaxes(range=[float(np.min(all_y))-pad,float(np.max(all_y))+pad])
+    panel_plot(fig,580,True,key=f"trajectory-{inspect_path}-{cc}")
     if inspecting is not None:
         m=evaluate(inspecting,pos_tol,yaw_tol)
         a,b,c,d=st.columns(4)
         a.metric("Status",m["status"])
         b.metric("RMSE",f"{m['rmse_m']:.3f} m")
-        c.metric("First goal entry",f"{m['success_s']:.3f} s" if m["success"] else "Not reached")
-        d.metric("Wheel-limited updates",f"{m['limited_pct']:.1f}%")
+        c.metric("Settling time Ts",f"{m['settling_s']:.3f} s" if m["success"] else "Not reached")
+        d.metric("ISE",f"{m['ise_m2s']:.3f} m²·s")
         if inspecting.failure:
             if m["success"]:
                 st.caption(f"Note: continued simulation encountered a later failure at "
@@ -370,245 +439,426 @@ with tab_trajectory:
 
 
 with tab_control:
-    st.subheader("Controller dynamics and reaching-law diagnostics")
+    st.subheader("Controller dynamics, singularity and reaching-law diagnostics")
     if inspecting is None:
-        st.info("Select and run a controller to inspect its tracking errors and sliding surfaces.")
+        st.info("Select and run a controller to inspect tracking errors and sliding surfaces.")
     else:
         h=inspecting.history
+        idx=int(np.argmin(np.abs(h["t"]-inspect_t)))
+        prefix=f"{inspect_path}-{cc}-{inspect_controller}"
         st.latex(r"s_1="+SURFACES[inspect_controller][0]+r",\qquad s_2="+SURFACES[inspect_controller][1])
-        st.caption(f"Command reconstruction: {inspecting.command_type or 'algebraic velocities'}. "
-                   "The data shows the physically limited result, not an assumed exact reaching law.")
+        st.caption(f"Reconstruction: {inspecting.command_type or 'direct velocity commands'}. "
+                   "Physical wheel speed/acceleration limiting is "
+                   + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
         a,b,c,d=st.tabs(["Tracking errors","Velocity & acceleration","Sliding surfaces","Phase portraits"])
         with a:
             f=go.Figure()
-            for key,label,color in (("ex","e_x (m)","#2563EB"),("ey","e_y (m)","#D97706"),
+            for key,label,color in (("ex","e_x (m)","#2563EB"),
+                                    ("ey","e_y (m)","#D97706"),
                                     ("etheta","e_theta (rad)","#A855F7"),
                                     ("signed_cross_track","Signed cross-track (m)","#0D9488")):
                 f.add_trace(sample_line(h["t"],h[key],label,color))
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Tracking error / mixed units")
-            panel_plot(f)
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Tracking error (mixed units)")
+            panel_plot(f,key=f"tracking-errors-{prefix}")
         with b:
             f=go.Figure()
-            for key,label,color in (("v","Actual v (m/s)","#0D9488"),
-                                    ("omega","Actual omega (rad/s)","#DC2626"),
+            for key,label,color in (("v","Applied v (m/s)","#0D9488"),
+                                    ("omega","Applied omega (rad/s)","#DC2626"),
                                     ("v_cmd","Requested v","#0D9488"),
                                     ("omega_cmd","Requested omega","#DC2626")):
                 f.add_trace(sample_line(h["t"],h[key],label,color,
-                          "dot" if key.endswith("_cmd") else None))
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (different units)")
-            panel_plot(f)
+                            "dot" if key.endswith("_cmd") else None))
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (mixed units)")
+            panel_plot(f,key=f"velocity-{prefix}")
             f=go.Figure()
             f.add_trace(sample_line(h["t"],h["vdot_cmd"],"Derived v_dot (m/s²)","#2563EB"))
             f.add_trace(sample_line(h["t"],h["wdot_cmd"],"Derived omega_dot (rad/s²)","#9333EA"))
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
             f.update_layout(xaxis_title="t (s)",yaxis_title="Commanded acceleration")
-            panel_plot(f,320)
+            panel_plot(f,320,key=f"accel-{prefix}")
         with c:
             f=go.Figure()
-            for key,col in (("s1","#2563EB"),("s2","#9333EA")):
-                f.add_trace(sample_line(h["t"],h[key],key,col))
+            f.add_trace(sample_line(h["t"],h["s1"],"Sliding surface s1","#2563EB"))
+            f.add_trace(sample_line(h["t"],h["s2"],"Sliding surface s2","#9333EA"))
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (different units)")
-            panel_plot(f)
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (mixed units)")
+            panel_plot(f,key=f"surfaces-time-{prefix}")
             if inspect_controller in ("I.4","II.3"):
                 f=go.Figure()
-                f.add_trace(sample_line(h["t"],h["ex"],"Singular denominator e_x (m)","#DC2626"))
-                f.add_hline(y=cfg.singular_guard,line_dash="dot",line_color="#D97706")
-                f.add_hline(y=-cfg.singular_guard,line_dash="dot",line_color="#D97706")
-                panel_plot(f,270)
-            if inspect_controller in ("I.3","II.2"):
+                f.add_trace(sample_line(h["t"],h["ex"],
+                             "Singular denominator e_x (m)","#DC2626"))
+                f.add_hline(y=cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="+ guard")
+                f.add_hline(y=-cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="- guard")
+                f.add_hline(y=0,line_dash="dash",line_color="#64748B",
+                            annotation_text="Singularity e_x=0")
+                f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+                f.update_layout(title="Singularity monitor: division by e_x",
+                                xaxis_title="Simulation time t (s)",
+                                yaxis_title="Denominator e_x (m)")
+                panel_plot(f,300,key=f"singularity-ex-{prefix}")
+                st.caption(f"The I.4 and II.3 inversions divide by e_x. "
+                           f"Guard threshold: |e_x| < {cfg.singular_guard:.4f} m.")
+            elif inspect_controller in ("I.3","II.2"):
                 f=go.Figure()
-                f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],"D=1+lambda*e_x","#DC2626"))
-                f.add_hline(y=0,line_dash="dash",line_color="#64748B")
-                panel_plot(f,270)
+                f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],
+                             "Denominator D=1+lambda e_x","#DC2626"))
+                f.add_hline(y=0,line_dash="dash",line_color="#64748B",
+                            annotation_text="Singularity D=0")
+                f.add_hline(y=cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="+ guard")
+                f.add_hline(y=-cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="- guard")
+                f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+                f.update_layout(title="Singularity monitor: D=1+lambda e_x",
+                                xaxis_title="Simulation time t (s)",
+                                yaxis_title="Dimensionless inversion denominator D")
+                panel_plot(f,300,key=f"singularity-D-{prefix}")
+                st.caption(f"The angular command is undefined for D=0 "
+                           f"(e_x=-1/lambda). Guard: |D| < {cfg.singular_guard:.4f}.")
         with d:
+            # Use identical numeric scales on both phase axes as requested,
+            # but keep distinct unit labels visible.
             phase=go.Figure()
-            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),mode="lines",
-                         line=dict(color=PALETTE[inspect_controller]),name="Observed state"))
-            phase.add_trace(go.Scatter(x=[h["ey"][0]],y=[np.degrees(h["etheta"][0])],
-                         mode="markers",marker=dict(color="#0D9488",size=10),name="Start"))
-            phase.update_layout(xaxis_title="e_y (m)",yaxis_title="e_theta (deg)")
-            panel_plot(phase,410)
-            for key,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
-                              cfg.k_x if inspect_controller=="II.2" else
-                              cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
-                             ("s2",cfg.k_a if inspect_controller.startswith("I") else cfg.k_s)):
-                rate=np.gradient(h[key],h["t"]) if len(h["t"])>1 else np.full_like(h[key],np.nan)
-                jumps=np.r_[False,np.diff(h["carrot_index"])!=0] if len(h["t"]) else np.zeros(0,bool)
+            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),
+                mode="lines",line=dict(color=PALETTE[inspect_controller],width=2),
+                name="Observed error trajectory"))
+            phase.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                marker=dict(size=11,color="#0D9488",symbol="cross"),
+                name="Error origin"))
+            phase.add_trace(go.Scatter(x=[h["ey"][idx]],y=[math.degrees(h["etheta"][idx])],
+                mode="markers",marker=dict(size=13,color="#F59E0B",
+                symbol="circle",line=dict(color="#111827",width=1)),
+                name="Current phase (history slider)"))
+            phase.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            phase.add_vline(x=0,line_dash="dot",line_color="#64748B")
+            phase.update_layout(title="Robot-frame error phase portrait",
+                xaxis_title="e_y (m)",yaxis_title="e_theta (degrees)")
+            panel_plot(phase,425,True,key=f"phase-errors-{prefix}")
+            st.caption("Equal numeric axis scales are used for inspection; "
+                       "e_y (metres) and e_theta (degrees) are different physical units.")
+            surf=go.Figure()
+            surf.add_trace(go.Scatter(x=h["s1"],y=h["s2"],mode="lines",
+                line=dict(color="#2563EB",width=2),name="(s1(t), s2(t))"))
+            surf.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                marker=dict(size=13,color="#0D9488",symbol="cross"),
+                name="Sliding manifold origin"))
+            surf.add_trace(go.Scatter(x=[h["s1"][idx]],y=[h["s2"][idx]],
+                mode="markers",marker=dict(size=14,color="#F59E0B",
+                line=dict(width=1,color="#111827")),
+                name="Current sliding phase"))
+            surf.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            surf.add_vline(x=0,line_dash="dot",line_color="#64748B")
+            surf.update_layout(title="Sliding-surface phase portrait",
+                xaxis_title="s1 (its own units)",yaxis_title="s2 (its own units)")
+            panel_plot(surf,425,True,key=f"phase-surfaces-{prefix}")
+            st.caption("The origin (0,0) is the intersection of the two sliding surfaces. "
+                       "The amber dot follows the linked history slider.")
+            for surface,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
+                                      cfg.k_x if inspect_controller=="II.2" else
+                                      cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
+                                 ("s2",cfg.k_a if inspect_controller.startswith("I") else cfg.k_s)):
+                rate=(np.gradient(h[surface],h["t"]) if len(h["t"])>1
+                      else np.full_like(h[surface],np.nan))
+                jumps=(np.r_[False,np.diff(h["carrot_index"])!=0]
+                       if len(h["t"]) else np.zeros(0,bool))
                 rate[jumps]=np.nan
                 if len(rate)>1:rate[:-1][jumps[1:]]=np.nan
                 f=go.Figure()
-                f.add_trace(go.Scatter(x=h[key],y=rate,mode="lines+markers",
-                           marker=dict(size=3),name=f"Observed d{key}/dt"))
-                finite=h[key][np.isfinite(h[key])]
+                f.add_trace(go.Scatter(x=h[surface],y=rate,mode="lines+markers",
+                    marker=dict(size=3,color="#2563EB"),
+                    line=dict(color="#2563EB",width=1.4),
+                    name=f"Observed d{surface}/dt"))
+                finite=h[surface][np.isfinite(h[surface])]
                 if len(finite):
-                    line_x=np.linspace(float(np.min(finite)),float(np.max(finite)),100)
-                    f.add_trace(sample_line(line_x,-gain*line_x,f"Ideal -{gain:.2f}{key}","#DC2626","dash"))
-                f.update_layout(xaxis_title=f"{key} (surface units)",yaxis_title="Surface rate (units/s)")
-                panel_plot(f,340)
-            st.caption("Rate estimates at carrot changes are omitted: the discrete reference jumps, "
-                       "so a smooth-reference Lyapunov derivative cannot be asserted there.")
+                    bounds=np.linspace(min(0,float(np.min(finite))),
+                        max(0,float(np.max(finite))),100)
+                    f.add_trace(sample_line(bounds,-gain*bounds,
+                                 f"Ideal rate = -{gain:.2f} {surface}","#DC2626","dash"))
+                if math.isfinite(float(rate[idx])):
+                    f.add_trace(go.Scatter(x=[h[surface][idx]],y=[rate[idx]],
+                        mode="markers",marker=dict(size=13,color="#F59E0B"),
+                        name="Current surface/rate"))
+                f.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                    marker=dict(size=9,color="#0D9488",symbol="cross"),
+                    name="Ideal origin"))
+                f.update_layout(title=f"Surface rate: d{surface}/dt versus {surface}",
+                     xaxis_title=f"{surface} (surface units)",
+                     yaxis_title=f"d{surface}/dt (surface units/s)")
+                panel_plot(f,360,True,key=f"phase-rate-{surface}-{prefix}")
+            st.caption("Rate estimates at carrot switches are omitted because the "
+                       "discrete reference jumps; the ideal red line is ds/dt=-ks "
+                       "on smooth reference intervals, not a measured guarantee.")
 
 
 with tab_rmse:
-    st.subheader("RMSE, success tolerance, and convergence")
-    same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS if (inspect_path,cc,c) in runs]
+    st.subheader("Path accuracy, integrated error and settling time")
+    same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS
+               if (inspect_path,cc,c) in runs]
     if not same_case:
-        st.info("Run this experiment to compare error and cumulative RMSE curves.")
+        st.info("Run this experiment to compare goal convergence, ISE and cumulative RMSE.")
     else:
+        plot_key=f"{inspect_path}-{cc}"
         f=go.Figure()
         for rr in same_case:
             tt=np.asarray(rr.history["t"])
             gd=np.asarray(rr.history["goal_distance"])
-            f.add_trace(sample_line(tt,gd,rr.controller,PALETTE[rr.controller]))
+            f.add_trace(sample_line(tt,gd,nice(rr.controller),PALETTE[rr.controller]))
             met=evaluate(rr,pos_tol,yaw_tol)
             if met["success"]:
-                f.add_vline(x=met["success_s"],line=dict(color=PALETTE[rr.controller],dash="dot",width=1))
-        f.add_hline(y=pos_tol,line_dash="dash",line_color="#0D9488")
-        f.update_layout(xaxis_title="t (s)",yaxis_title="Distance to final pose (m)")
+                f.add_vline(x=met["settling_s"],
+                     line=dict(color=PALETTE[rr.controller],dash="dot",width=1))
+        f.add_hline(y=pos_tol,line_dash="dash",line_color="#0D9488",
+                    annotation_text="Final position tolerance")
         f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-        panel_plot(f)
+        f.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Distance to final pose (m)")
+        panel_plot(f,key=f"goal-error-{plot_key}")
         if inspect_path!="point":
             xtrack_tol=st.slider("Cross-track inspection zone (m)",0.01,0.6,0.10,0.01,
                                  key="track_inspection_tolerance")
             f=go.Figure()
             for rr in same_case:
-                f.add_trace(sample_line(rr.history["t"],rr.history["signed_cross_track"],
-                                        rr.controller,PALETTE[rr.controller]))
-            f.add_hrect(y0=-xtrack_tol,y1=xtrack_tol,fillcolor="#94A3B8",opacity=0.15,
-                        line_width=0,annotation_text="Cross-track zone")
+                f.add_trace(sample_line(rr.history["t"],
+                    rr.history["signed_cross_track"],nice(rr.controller),PALETTE[rr.controller]))
+            f.add_hrect(y0=-xtrack_tol,y1=xtrack_tol,
+                        fillcolor="#94A3B8",opacity=0.15,line_width=0,
+                        annotation_text="Cross-track inspection zone")
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
             f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Signed cross-track error (m)")
-            panel_plot(f)
+            f.update_layout(xaxis_title="Simulation time (s)",
+                            yaxis_title="Signed cross-track error (m)")
+            panel_plot(f,key=f"crosstrack-{plot_key}")
         f=go.Figure()
         for rr in same_case:
             t,rmse=cumulative_rmse(rr)
             every=max(1,round(cfg.log_dt/cfg.dt))
-            f.add_trace(sample_line(t[::every],rmse[::every],rr.controller,PALETTE[rr.controller]))
-            result=evaluate(rr,pos_tol,yaw_tol)
-            if result["success"]:
-                f.add_vline(x=result["success_s"],line_color=PALETTE[rr.controller],
+            f.add_trace(sample_line(t[::every],rmse[::every],
+                      nice(rr.controller),PALETTE[rr.controller]))
+            m=evaluate(rr,pos_tol,yaw_tol)
+            if m["success"]:
+                f.add_vline(x=m["settling_s"],line_color=PALETTE[rr.controller],
                             line_dash="dot",line_width=1)
         f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-        f.update_layout(xaxis_title="t (s)",yaxis_title="Cumulative path RMSE (m)")
-        panel_plot(f)
-        outcomes=[(r,evaluate(r,pos_tol,yaw_tol)) for r in same_case]
-        common=min(float(m["evaluated_s"]) for _,m in outcomes if m["evaluated_s"]>0)
-        st.caption(f"Common comparison duration: {common:.3f} s, the shortest evaluated run interval. "
-                   "RMSE integrals are computed from all 1 ms physics samples.")
-        outcome_rows=[]
-        for rr,m in outcomes:
-            outcome_rows.append(dict(Controller=rr.controller,Status=m["status"],
-                **{"RMSE (m)":round(m["rmse_m"],4),
-                   "Common-duration RMSE (m)":round(common_duration_rmse(rr,common),4),
-                   "First success (s)":round(m["success_s"],3) if m["success"] else None,
-                   "Evaluated duration (s)":round(m["evaluated_s"],3)}))
-        st.dataframe(pd.DataFrame(outcome_rows),hide_index=True,use_container_width=True)
-        st.caption("Success for a closed path also requires one completed lap; goal radius alone is insufficient. "
-                   "A failed run's RMSE is truncated at failure or timeout and must not be ranked as a success.")
+        f.update_layout(title="Cumulative RMSE from start to time t",
+                        xaxis_title="Simulation time (s)",yaxis_title="Cumulative RMSE (m)")
+        panel_plot(f,key=f"cumulative-rmse-{plot_key}")
+        f=go.Figure()
+        for rr in same_case:
+            t=np.asarray(rr.history["t"])
+            f.add_trace(sample_line(t,rr.history["integral_e2"],
+                       nice(rr.controller),PALETTE[rr.controller]))
+        f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
+        f.update_layout(title="ISE: cumulative squared geometric error",
+                        xaxis_title="Simulation time (s)",
+                        yaxis_title="ISE (m²·s)")
+        panel_plot(f,key=f"cumulative-ISE-{plot_key}")
+        out=[]
+        for rr in same_case:
+            m=evaluate(rr,pos_tol,yaw_tol)
+            out.append({"Controller":nice(rr.controller),
+                 "Status":m["status"],
+                 "T_s (s)":round(m["settling_s"],3) if m["success"] else None,
+                 "RMSE (m)":round(m["rmse_m"],4),
+                 "ISE (m²·s)":round(m["ise_m2s"],4),
+                 "Measured through (s)":round(m["evaluated_s"],3),
+                 "Failure":m["failure"] if m["failure"] else
+                           ("—" if m["success"] else "Goal not reached")})
+        st.dataframe(pd.DataFrame(out),hide_index=True,use_container_width=True)
+        st.caption("T_s is the first successful terminal-pose entry, where the "
+                   "robot's v and omega are set to zero. Closed paths require a lap. "
+                   "For singular/timeouts the RMSE and ISE are partial measurements; "
+                   "T_s is undefined. ISE = integral(error² dt), computed at every 1 ms RK4 step.")
 
 
 with tab_summary:
-    st.subheader("Final scorecard: every experiment × every controller")
-    st.caption("Each cell shows RMSE (m) until the FIRST qualifying goal entry, "
-               "or until failure/timeout. Point RMSE measures goal distance; other paths use finite-polyline distance. "
-               "✔ = success, * T = timeout, * S = singular, * F = other "
-               "failure, ERROR = simulation error, — = not run. Only successful RMSE values are "
-               "included in success rankings.")
-    table_rows=[];all_meta={}
-    for p in PATHS:
-        for c in STARTS:
-            row={"Experiment":f"{NAMES[p]} / {c}"}
-            for name in CONTROLLERS:
-                key=(p,c,name)
+    st.subheader("Final scorecard · 25 experiments × 6 controllers")
+    st.caption("Each controller cell contains three boxes: settling time T_s (s), "
+               "cross-track RMSE (m), and ISE (m²·s). For the point case, both error "
+               "integrals use distance to the target. A failed run retains partial "
+               "RMSE/ISE, but T_s is not reported and it cannot win the ranking.")
+    all_meta={}
+    rows=[]
+    for path_name in PATHS:
+        for case in STARTS:
+            row={"Experiment":f"{NAMES[path_name]} / {case}"}
+            for code in CONTROLLERS:
+                key=(path_name,case,code)
                 if key in runs:
-                    label,met=status_label(runs[key],pos_tol,yaw_tol)
-                    row[name]=label
-                    all_meta[key]=met
+                    m=evaluate(runs[key],pos_tol,yaw_tol)
+                    all_meta[key]=m
+                    ts=f"{m['settling_s']:.2f}" if m["success"] else "—"
+                    rm=f"{m['rmse_m']:.3f}"
+                    ise=f"{m['ise_m2s']:.3f}"
+                    state="✓" if m["success"] else m["status"]
+                    row[nice(code)]=f"{ts} s | {rm} m | {ise} m²s [{state}]"
                 elif key in failures:
-                    row[name]="ERROR"
+                    row[nice(code)]="ERROR"
                 else:
-                    row[name]="—"
-            table_rows.append(row)
-    summary=pd.DataFrame(table_rows)
-    st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
-            selection_mode="single-cell",key="rmse_summary_selection",use_container_width=True,
-            height=25*34+45)
-    st.caption("Select an RMSE cell to load that case/controller in Tabs 2–5. "
-               "The asterisk denotes a censored, incomplete run, even if its RMSE is small.")
+                    row[nice(code)]="—"
+            rows.append(row)
+    summary=pd.DataFrame(rows)
+    styles="""<style>
+.smc-matrix-scroll{overflow:auto;max-height:860px;border:1px solid #a5b3c8;border-radius:9px;margin:9px 0}
+.smc-matrix{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:1270px;width:100%;font-family:inherit}
+.smc-matrix th{position:sticky;top:0;background:#e9eef5;color:#16243a;font-weight:700;
+ z-index:2;border-bottom:1px solid #b6c4d2;padding:9px 4px;text-align:center;font-size:12px}
+.smc-matrix td{border-bottom:1px solid #cbd5e1;border-right:1px solid #e2e8f0;padding:5px 3px;text-align:center}
+.smc-matrix td.smc-path{background:#f1f5f9;color:#19283c;font-size:12px;font-weight:700;text-align:left;
+ padding:7px 8px;position:sticky;left:0;z-index:1;width:126px}
+.smc-matrix .smc-triplet{display:flex;gap:3px;justify-content:center}
+.smc-matrix .smc-small{display:flex;flex-direction:column;align-items:center;justify-content:center;
+ min-width:47px;flex:1;min-height:40px;padding:4px 1px;border-radius:5px;
+ background:#edf1f7;color:#20334a;line-height:1.1}
+.smc-matrix .smc-small b{font-size:10px;white-space:nowrap;margin-top:4px;font-variant-numeric:tabular-nums}
+.smc-matrix .smc-small small{font-size:9px;font-weight:700;letter-spacing:0.02em}
+.smc-matrix .smc-small.best{background:#c3f6d8;color:#11532f}
+.smc-matrix .smc-small.bad{background:#ffe0e0;color:#8c2020}
+.smc-matrix .smc-small.timeout{background:#fff0c5;color:#79521a}
+.smc-matrix .smc-status{font-size:9px;font-weight:700;color:#334155;margin-bottom:3px}
+.smc-matrix .smc-status.success{color:#0f7747}
+.smc-matrix .smc-status.error{color:#b91c1c}
+.smc-matrix .smc-status.timeout{color:#a16207}
+</style>"""
+    pieces=[styles,"<div class='smc-matrix-scroll'><table class='smc-matrix'>",
+            "<thead><tr><th>Experiment</th>"]
+    pieces.extend(f"<th>{html.escape(nice(n))}</th>" for n in CONTROLLERS)
+    pieces.append("</tr></thead><tbody>")
+    for path_name in PATHS:
+        for case in STARTS:
+            attempted=[((path_name,case,code),all_meta[(path_name,case,code)])
+                       for code in CONTROLLERS
+                       if (path_name,case,code) in all_meta]
+            passed=[m for _,m in attempted if m["success"]]
+            bests={}
+            for metric in ("settling_s","rmse_m","ise_m2s"):
+                bests[metric]=min((float(m[metric]) for m in passed),default=math.inf)
+            label=f"{NAMES[path_name]} · {case}"
+            pieces.append(f"<tr><td class='smc-path'>{html.escape(label)}</td>")
+            for code in CONTROLLERS:
+                key=(path_name,case,code)
+                if key not in all_meta:
+                    msg="ERROR" if key in failures else "NOT RUN"
+                    css="bad" if key in failures else ""
+                    pieces.append("<td><div class='smc-status error'>" + msg +
+                                  "</div><div class='smc-triplet'>" +
+                                  "".join(f"<span class='smc-small {css}'><small>{metric}</small><b>—</b></span>"
+                                          for metric in ("T_s","RMSE","ISE"))+
+                                  "</div></td>")
+                    continue
+                m=all_meta[key]
+                success=bool(m["success"])
+                status="✓ SUCCESS" if success else m["status"]
+                statuscss="success" if success else "timeout" if m["status"]=="TIMEOUT" else "error"
+                note=(m["failure"] or
+                      ("Goal not reached within simulation duration" if not success else
+                       "Successful, zero inputs at goal"))
+                pieces.append(f"<td title='{html.escape(note,quote=True)}'><div class='smc-status {statuscss}'>"
+                              +html.escape(status)+"</div><div class='smc-triplet'>")
+                for metric,caption,precision in (("settling_s","T_s",2),
+                                                   ("rmse_m","RMSE",3),
+                                                   ("ise_m2s","ISE",3)):
+                    valid=math.isfinite(float(m[metric]))
+                    val=f"{m[metric]:.{precision}f}" if valid else "—"
+                    if not success:
+                        color="timeout" if m["status"]=="TIMEOUT" else "bad"
+                    else:
+                        color=("best" if valid and float(m[metric])<=bests[metric]+1e-10
+                               else "")
+                    pieces.append(f"<span class='smc-small {color}'><small>{caption}</small>"
+                                  f"<b>{val}</b></span>")
+                pieces.append("</div></td>")
+            pieces.append("</tr>")
+    pieces.append("</tbody></table></div>")
+    st.markdown("".join(pieces),unsafe_allow_html=True)
+    st.caption("Green = best successful value in that experiment for the named metric; "
+               "red = failed/singular; amber = timeout. The three values are never "
+               "combined into a single numerical score. "
+               "Failed-run RMSE and ISE are censored at failure/timeout.")
+    with st.expander("Select a case / controller to inspect in Tabs 2–5"):
+        st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
+                     selection_mode="single-cell",key="rmse_summary_selection",
+                     use_container_width=True,height=760)
     failure_rows=[]
-    for (path_name,case,name),met in all_meta.items():
-        if not met["success"]:
+    for (path_name,case,code),m in all_meta.items():
+        if not m["success"]:
             failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
-                "Controller":name,"Status":met["status"],
-                "Evaluated to (s)":round(met["evaluated_s"],3),
-                "Partial RMSE (m)":round(met["rmse_m"],4),
-                "Failure reason":met["failure"] or "Goal tolerance not reached"})
-    for (path_name,case,name),message in failures.items():
+                "Controller":nice(code),"Status":m["status"],
+                "Evaluated through (s)":round(m["evaluated_s"],3),
+                "T_s (s)":None,
+                "Partial RMSE (m)":round(m["rmse_m"],4),
+                "Partial ISE (m²·s)":round(m["ise_m2s"],4),
+                "Reason":m["failure"] or "Goal tolerance not reached"})
+    for (path_name,case,code),message in failures.items():
         failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
-            "Controller":name,"Status":"ERROR","Evaluated to (s)":None,
-            "Partial RMSE (m)":None,"Failure reason":message})
-    with st.expander(f"Detailed failures ({len(failure_rows)} incomplete cases)"):
+            "Controller":nice(code),"Status":"ERROR",
+            "Evaluated through (s)":None,"T_s (s)":None,
+            "Partial RMSE (m)":None,"Partial ISE (m²·s)":None,
+            "Reason":message})
+    with st.expander(f"Failure inspection · {len(failure_rows)} incomplete controller cases"):
         if failure_rows:
             st.dataframe(pd.DataFrame(failure_rows),hide_index=True,use_container_width=True)
-        else:st.caption("No incomplete cases among the simulations so far.")
-    common_rmse_by_key={}
-    for p in PATHS:
-        for case in STARTS:
-            present=[(p,case,n) for n in CONTROLLERS if (p,case,n) in all_meta]
-            if not present:continue
-            horizons=[all_meta[key]["evaluated_s"] for key in present if all_meta[key]["evaluated_s"]>0]
-            if not horizons:continue
-            common=min(horizons)
-            for key in present:
-                common_rmse_by_key[key]=common_duration_rmse(runs[key],common)
-    rank=[]
-    for name in CONTROLLERS:
-        checked=[(p,c,name) for p in PATHS for c in STARTS if (p,c,name) in all_meta]
-        passed=[all_meta[key] for key in checked if all_meta[key]["success"]]
-        errors_count=sum((p,c,name) in failures for p in PATHS for c in STARTS)
-        rank.append({"Controller":name,"Attempted":len(checked)+errors_count,"Success / 25":len(passed),
-             "Successful mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed])) if passed else math.nan,
-             "Median success time (s)":float(np.median([m["success_s"] for m in passed])) if passed else math.nan,
-             "Mean common-duration RMSE (m)":float(np.mean([common_rmse_by_key[key] for key in checked
-                                                              if key in common_rmse_by_key])) if checked else math.nan,
-             "Singular":sum(all_meta[key]["status"]=="SINGULAR" for key in checked),
-             "Other failed/timeouts":sum(all_meta[key]["status"] in ("TIMEOUT","FAILED") for key in checked),
-             "Engine errors":errors_count})
-    ranking=pd.DataFrame(rank)
-    ranking=ranking.sort_values(["Success / 25","Successful mean RMSE (m)",
-                                  "Median success time (s)","Singular"],
-                                 ascending=[False,True,True,True],na_position="last")
+        else:
+            st.caption("No failed or incomplete cases in currently simulated results.")
+    ranks=[]
+    for code in CONTROLLERS:
+        checked=[(p,c,code) for p in PATHS for c in STARTS if (p,c,code) in all_meta]
+        passed=[all_meta[k] for k in checked if all_meta[k]["success"]]
+        errors_count=sum((p,c,code) in failures for p in PATHS for c in STARTS)
+        ranks.append({"Controller":nice(code),
+            "Completed / 25":len(passed),"Attempted":len(checked)+errors_count,
+            "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+                if passed else math.nan,
+            "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+                if passed else math.nan,
+            "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+                if passed else math.nan,
+            "Singular":sum(all_meta[k]["status"]=="SINGULAR" for k in checked),
+            "Timeout / other failure":sum(all_meta[k]["status"] in ("TIMEOUT","FAILED") for k in checked),
+            "Engine errors":errors_count})
+    ranking=pd.DataFrame(ranks).sort_values(
+        ["Completed / 25","Median T_s (s)","Mean RMSE (m)","Mean ISE (m²·s)","Singular"],
+        ascending=[False,True,True,True,True],na_position="last")
     st.subheader("Controller ranking")
-    st.caption("Rank order: successful experiment count first, then mean RMSE of successful runs, "
-               "then median success time and singularity count. Mean common-duration RMSE is a "
-               "separate, uncensored-duration diagnostic; it is NOT used to reward failed runs.")
+    st.caption("Priority: number of successful experiments, then shorter median T_s, "
+               "lower mean RMSE, lower mean ISE, and fewer singularities. "
+               "Accuracy metrics average successful runs only; point-goal error "
+               "and path cross-track error are different and are broken out below.")
     st.dataframe(ranking,hide_index=True,use_container_width=True)
     if len(all_meta)+len(failures)<25*len(CONTROLLERS):
         st.warning("Provisional ranking: fewer than 150 runs are available. "
-                   "Compare controllers only when they have run the same cases.")
+                   "Only compare controllers that ran the same experiments.")
     by_path=[]
     for p in PATHS:
-        for name in CONTROLLERS:
-            meta=[all_meta[(p,c,name)] for c in STARTS if (p,c,name) in all_meta]
-            successful=[m for m in meta if m["success"]]
-            by_path.append(dict(Path=NAMES[p],Controller=name,Attempted=len(meta),
-                               Successful=len(successful),
-                               **{"Mean successful RMSE (m)":round(float(np.mean([m["rmse_m"] for m in successful])),4)
-                                  if successful else math.nan}))
-    with st.expander("Success by path family",expanded=True):
+        for code in CONTROLLERS:
+            data=[all_meta[(p,c,code)] for c in STARTS
+                  if (p,c,code) in all_meta]
+            passed=[m for m in data if m["success"]]
+            by_path.append({"Path":NAMES[p],"Controller":nice(code),
+                 "Attempted":len(data),"Successful":len(passed),
+                 "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+                                   if passed else math.nan,
+                 "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+                                   if passed else math.nan,
+                 "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+                                   if passed else math.nan})
+    with st.expander("Breakdown by path family",expanded=True):
         st.dataframe(pd.DataFrame(by_path),hide_index=True,use_container_width=True)
-    csv=summary.to_csv(index=False).encode("utf-8")
-    st.download_button("Download 25 × 6 RMSE matrix CSV",data=csv,
-                       file_name="smc_25x6_rmse.csv",mime="text/csv")
-    st.download_button("Download controller ranking CSV",data=ranking.to_csv(index=False).encode("utf-8"),
-                       file_name="smc_controller_ranking.csv",mime="text/csv")
+    st.download_button("Download 25 × 6 result matrix CSV",
+        data=summary.to_csv(index=False).encode("utf-8"),
+        file_name="smc_25x6_Ts_RMSE_ISE.csv",mime="text/csv")
+    st.download_button("Download ranked controllers CSV",
+        data=ranking.to_csv(index=False).encode("utf-8"),
+        file_name="smc_controller_ranking.csv",mime="text/csv")
     if inspecting is not None:
-        with st.expander("Export inspected controller time histories",expanded=False):
-            st.download_button("Download inspected sampled history CSV",
-                  data=pd.DataFrame(inspecting.history).to_csv(index=False).encode("utf-8"),
-                  file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
-                  mime="text/csv")
+        with st.expander("Export inspected controller histories",expanded=False):
+            st.download_button("Download sampled time histories CSV",
+                data=pd.DataFrame(inspecting.history).to_csv(index=False).encode("utf-8"),
+                file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
+                mime="text/csv")
 
 st.caption("Model scope: kinematic differential drive with 100 RPM / 0.25 s wheel limits; "
            "the discrete robot-dependent waypoint is not a twice-differentiable feasible "
