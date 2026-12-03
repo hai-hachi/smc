@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import math
 import numpy as np
+from .nav2_carrot import MODES as CARROT_MODES, nav2_lookahead_point, lookahead_distance
 
 CONTROLLERS = (
     'Truncated: fixed speed',
@@ -47,6 +48,14 @@ class Config:
     dt: float = 0.05
     v_ref: float = 0.40
     lookahead: float = 0.60
+    path_resolution: float = 0.04  # approximate distance between planner poses
+    carrot_mode: str = 'legacy'
+    velocity_scaled_lookahead: bool = False
+    lookahead_time: float = 1.5
+    min_lookahead_dist: float = 0.3
+    max_lookahead_dist: float = 0.9
+    nav2_max_search_dist: float = 10.0
+    nav2_local_extent: float = 10.0
     curvature_window: float = 0.14
     replan_time: float = 0.0  # 0 disables replanning demo
     replan_offset: float = 0.75  # metres, peak lateral path deformation
@@ -101,6 +110,14 @@ class Config:
             raise ValueError('Invalid replan configuration')
         if self.v_ref < 0 or self.lookahead < 0 or self.slowdown_dist < 0:
             raise ValueError('Negative reference or slowdown parameter')
+        if not 0 < self.path_resolution <= 2.0:
+            raise ValueError('Path resolution must lie in (0, 2.0] metres')
+        if self.carrot_mode not in CARROT_MODES:
+            raise ValueError('Unknown carrot selection mode')
+        if self.min_lookahead_dist < 0 or self.max_lookahead_dist < self.min_lookahead_dist:
+            raise ValueError('Invalid adaptive lookahead bounds')
+        if self.lookahead_time <= 0 or self.nav2_max_search_dist <= 0 or self.nav2_local_extent <= 0:
+            raise ValueError('Nav2 lookahead/search parameters must be positive')
         return self
 
 
@@ -150,17 +167,21 @@ class Path:
         return ss, signed
 
 
-def make_path(c: Config, ds=0.04):
+def make_path(c: Config, ds=None):
     c.validate()
+    if ds is None:
+        ds = c.path_resolution
+    if ds <= 0:
+        raise ValueError('Path sampling resolution must be positive')
     if c.path == 'straight':
-        s=np.linspace(0,c.length,max(3,round(c.length/ds)+1))
+        s=np.linspace(0,c.length,max(3,math.ceil(c.length/ds)+1))
         return Path(s,s.copy(),np.zeros_like(s),np.zeros_like(s),np.zeros_like(s))
     if c.path == 'circle':
         r=c.circle_radius
-        s=np.linspace(0,2*math.pi*r,max(80,round(2*math.pi*r/ds)+1))
+        s=np.linspace(0,2*math.pi*r,max(12,math.ceil(2*math.pi*r/ds)+1))
         return Path(s,r*np.sin(s/r),r*(1-np.cos(s/r)),s/r,np.full_like(s,1/r),True)
     if c.path == 'smooth':
-        s=np.linspace(0,c.length,max(4,round(c.length/ds)+1))
+        s=np.linspace(0,c.length,max(4,math.ceil(c.length/ds)+1))
         low,high=1/c.smooth_radius_max,1/c.smooth_radius_min
         modulation=0.5+0.5*np.sin(2*math.pi*s/(0.63*c.smooth_period))
         k=np.sin(2*math.pi*s/c.smooth_period)*(low+(high-low)*modulation)
@@ -323,7 +344,7 @@ def initial_pose(c,p):
 
 
 def reference(c, p, t, s_near, pose=None, carrot=None):
-    """PP-circle carrot with nominal speed and three-point curvature.
+    """Geometric carrot with nominal speed and three-point path curvature.
 
     The time argument is retained for compatibility with callers, but does
     NOT advance the reference. A pose or a precomputed carrot is required.
@@ -435,11 +456,15 @@ def simulate(c,method,p=None):
     alternate=make_replanned_path(p,c.replan_offset) if c.replan_time>0 else None
     active_path=p
     v_old=w_old=0.
+    nav2_progress_index=0
+    previous_path=active_path
     names=('t','x','y','theta','rx','ry','rtheta','vR','omegaR','ex','ey',
            'etheta','rho','s1','s2','denom','v','omega','desired_v','desired_omega',
            'path_s','path_error','path_heading_error','reference_s','limited',
            'kappa_ref','carrot_radial_distance','carrot_fallback','path_revision',
-           'switch_v_term','switch_omega_term')
+           'switch_v_term','switch_omega_term','lookahead_effective','kappa_pp',
+           'carrot_nearest_index','carrot_segment_start','carrot_segment_end',
+           'carrot_segment_fraction','carrot_status_code')
     hist={name:[] for name in names}
     status='completed'
     previous_den=None
@@ -447,13 +472,55 @@ def simulate(c,method,p=None):
         t=i*c.dt
         if alternate is not None and t >= c.replan_time:
             active_path=alternate
+        if active_path is not previous_path:
+            nav2_progress_index = 0
+            previous_path = active_path
         nearest,signed=active_path.project(float(pose[0]),float(pose[1]))
-        carrot = circle_carrot(active_path, float(pose[0]), float(pose[1]),
-                               c.lookahead, nearest)
+        effective_lookahead = lookahead_distance(
+            c.lookahead, v_old,
+            c.velocity_scaled_lookahead and c.carrot_mode != 'legacy',
+            c.lookahead_time, c.min_lookahead_dist, c.max_lookahead_dist)
+        if c.carrot_mode == 'legacy':
+            carrot = circle_carrot(active_path, float(pose[0]), float(pose[1]),
+                                   effective_lookahead, nearest)
+            sample_idx = int(np.searchsorted(active_path.s, nearest, side='left'))
+            carrot_nearest = float(sample_idx)
+            # The legacy circle intersection also lies on a sampled segment.
+            local_carrot_s = (carrot[0] % active_path.length
+                              if active_path.closed else carrot[0])
+            upper = min(len(active_path.s)-1, int(np.searchsorted(
+                active_path.s, local_carrot_s, side='right')))
+            lower = max(0, upper-1)
+            carrot_start, carrot_end = float(lower), float(upper)
+            segment_ds = float(active_path.s[upper]-active_path.s[lower])
+            carrot_fraction = (float((local_carrot_s-active_path.s[lower])/segment_ds)
+                               if segment_ds > 1e-12 else 0.0)
+            carrot_status_code = 0.0 if carrot[1] == 'intersection' else 2.0
+        else:
+            target = nav2_lookahead_point(
+                active_path, (float(pose[0]), float(pose[1]), float(pose[2])),
+                effective_lookahead, mode=c.carrot_mode,
+                last_index=nav2_progress_index,
+                max_search_distance=c.nav2_max_search_dist,
+                local_extent=c.nav2_local_extent)
+            nav2_progress_index = target.nearest_index
+            carrot = (target.s, target.status)
+            carrot_nearest = float(target.nearest_index)
+            carrot_start = float(target.segment_start_index)
+            carrot_end = float(target.segment_end_index)
+            carrot_fraction = float(target.fraction)
+            carrot_status_code = float({
+                'circle_intersection': 0, 'arc_interpolation': 0,
+                'sampled_waypoint': 1, 'first_pose': 2, 'end_pose': 3,
+            }.get(target.status, 4))
         ref = reference(c, active_path, t, nearest, pose=pose, carrot=carrot)
         k_ref = sampled_curvature(active_path, ref[5], c.curvature_window)[1]
-        carrot_radial = math.hypot(ref[0] - pose[0], ref[1] - pose[1])
-        carrot_fallback = float(carrot[1] != 'intersection')
+        dx_carrot, dy_carrot = ref[0] - pose[0], ref[1] - pose[1]
+        car_y = -math.sin(pose[2])*dx_carrot + math.cos(pose[2])*dy_carrot
+        car_d2 = dx_carrot*dx_carrot + dy_carrot*dy_carrot
+        kappa_pp = 2.0*car_y/car_d2 if car_d2 > 0.001 else 0.0
+        carrot_radial = math.sqrt(car_d2)
+        carrot_fallback = float(carrot_status_code >= 2)
         e=errors(pose,ref)
         try:
             v_des,w_des,s1,s2,den=control(c,method,ref,e)
@@ -473,7 +540,8 @@ def simulate(c,method,p=None):
         values=(t,*pose,*ref[:3],ref[3],ref[4],e[0],e[1],e[2],e[3],s1,s2,den,
                 v,w,v_des,w_des,nearest,abs(signed),wrap(path_th-pose[2]),ref[5],float(limited),
                 k_ref,carrot_radial,carrot_fallback,float(alternate is not None and t>=c.replan_time),
-                switch_v_term,switch_omega_term)
+                switch_v_term,switch_omega_term,effective_lookahead,kappa_pp,
+                carrot_nearest,carrot_start,carrot_end,carrot_fraction,carrot_status_code)
         if not all(math.isfinite(z) for z in values):
             status='Non-finite state or command';break
         for name,val in zip(names,values): hist[name].append(float(val))
@@ -525,7 +593,7 @@ def simulate(c,method,p=None):
         elapsed_s=float(h['t'][-1]),
         replanned=bool(np.any(h['path_revision']>0)),
         carrot_fallback_pct=float(np.mean(h['carrot_fallback'])*100),
-        carrot_radius_rmse_m=float(np.sqrt(np.mean((h['carrot_radial_distance']-c.lookahead)**2))))
+        carrot_radius_rmse_m=float(np.sqrt(np.mean((h['carrot_radial_distance']-h['lookahead_effective'])**2))))
     return Run(c,method,p,h,metrics,status)
 
 

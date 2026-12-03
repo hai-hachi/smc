@@ -1,363 +1,615 @@
-"""Launch with: streamlit run app.py"""
-from dataclasses import replace, asdict
+"""Streamlit entry point: six-controller, 25-case differential-drive SMC study.
+
+Run: streamlit run app.py
+Physics: RK4 0.001 s, reference/controller update 0.010 s, 0.05 m discrete path.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+import io
 import json
 import math
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
-from smc_lab.core import Config, CONTROLLERS, PATHS, CASES, make_path, make_replanned_path, simulate, batch
-from smc_lab.phase import PHASE_PLANES, phase_portrait
 
-st.set_page_config(page_title='SMC | Control Laboratory', page_icon='🧭', layout='wide')
-st.markdown('''<style>
-.block-container {padding-top:1.3rem;max-width:1600px}
-[data-testid="stMetric"] {background:rgba(120,130,150,0.07);padding:12px;border-radius:10px}
-</style>''',unsafe_allow_html=True)
-st.title('SMC · Differential-Drive Control Lab')
-st.caption('4 SMC laws × 4 start conditions × 4 paths · Python kinematic simulation · physical velocity/acceleration limits')
+from smc_lab.study import (
+    CONTROLLERS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
+    WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
+    make_path, start_pose, simulate, evaluate, cumulative_rmse,
+    common_duration_rmse,
+)
 
+st.set_page_config(page_title="SMC · 25-case Controller Study", page_icon="📐", layout="wide")
+st.markdown("""<style>
+.block-container {max-width: 1700px; padding-top: 1.3rem}
+[data-testid="stMetric"] {border:1px solid rgba(127,138,160,0.2); padding:10px; border-radius:9px}
+</style>""", unsafe_allow_html=True)
+st.title("SMC · Differential-Drive Tracking Laboratory")
+st.caption("Six controllers from docs/smc_math.tex · 25 experiments · discrete 5 cm path · 1 ms RK4 physics")
+
+PALETTE = {
+    "I.3":"#7C3AED", "I.4":"#C026D3", "I.5":"#EA580C",
+    "II.2":"#0D9488", "II.3":"#2563EB", "II.4":"#DC2626",
+}
+NAMES={"point":"Point", "straight":"Straight", "square":"Square",
+       "circle":"Circle", "sine":"Sine"}
+
+
+# ---- Session state and stable UI callbacks ----
+def _summary_cell_callback():
+    """Run before rerender so inspector selectboxes can adopt the selection."""
+    event=st.session_state.get("rmse_summary_selection",{})
+    cells=event.get("selection",{}).get("cells",[])
+    if not cells:return
+    row,column=cells[0]
+    if column not in CONTROLLERS or not 0<=row<25:return
+    path=PATHS[row//5]
+    case=tuple(STARTS)[row%5]
+    st.session_state.inspect_experiment=f"{NAMES[path]} / {case}"
+    st.session_state.inspect_controller=column
+
+if "study_runs" not in st.session_state:
+    st.session_state.study_runs = {}
+if "study_failures" not in st.session_state:
+    st.session_state.study_failures = {}
+if "study_signature" not in st.session_state:
+    st.session_state.study_signature = None
+if "inspect_experiment" not in st.session_state:
+    st.session_state.inspect_experiment = "Straight / a"
+if "inspect_controller" not in st.session_state:
+    st.session_state.inspect_controller = "II.2"
+for path in PATHS:
+    for case in STARTS:
+        st.session_state.setdefault(f"exp_{path}_{case}",path=="straight" and case=="c")
+for name in CONTROLLERS:
+    st.session_state.setdefault(f"controller_{name}",True)
+
+
+def select_all(value:bool):
+    for p in PATHS:
+        for c in STARTS:
+            st.session_state[f"exp_{p}_{c}"]=value
+
+
+def selected_experiments():
+    return [(p,c) for p in PATHS for c in STARTS if st.session_state[f"exp_{p}_{c}"]]
+
+
+def selected_controllers():
+    return [c for c in CONTROLLERS if st.session_state[f"controller_{c}"]]
+
+
+def sig_for(cfg:StudyConfig):
+    # Changing scoring tolerances must not invalidate previously computed dynamics.
+    d=asdict(cfg)
+    d.pop("pos_tolerance");d.pop("heading_tolerance_deg")
+    return json.dumps(d,sort_keys=True)
+
+
+def panel_plot(fig:go.Figure,height:int=460,equal:bool=False):
+    fig.update_layout(height=height,margin=dict(l=12,r=10,t=28,b=28),
+                      legend=dict(orientation="h",y=-0.24),hovermode="closest")
+    if equal:
+        fig.update_yaxes(scaleanchor="x",scaleratio=1)
+    st.plotly_chart(fig,use_container_width=True)
+
+
+def sample_line(x,y,name,color,dash=None):
+    return go.Scatter(x=x,y=y,mode="lines",name=name,
+                      line=dict(color=color,width=2,dash=dash or "solid"))
+
+
+def status_label(run:Run, pos_tol:float,head_tol:float):
+    r=evaluate(run,pos_tol,head_tol)
+    if r["success"]:
+        return f"{r['rmse_m']:.3f} ✓",r
+    suffix={"TIMEOUT":"T","SINGULAR":"S","FAILED":"F"}.get(r["status"],"F")
+    return f"{r['rmse_m']:.3f}* {suffix}",r
+
+
+# ---- One sidebar for all tabs ----
 with st.sidebar:
-    st.header('Experiment setup')
-    st.caption('Reference: PP circle intersection (only mode)')
-    path=st.selectbox('Path',PATHS,index=3)
-    case=st.selectbox('Starting pose',tuple(CASES)+('Custom',),index=1)
-    default=CASES.get(case,(0.,0.,0.))
-    dx=st.number_input('Longitudinal offset dx (m)',value=float(default[0]),step=0.25)
-    dy=st.number_input('Lateral offset dy (m)',value=float(default[1]),step=0.25)
-    dth=st.slider('Heading offset (deg)',-180.,180.,float(default[2]),5.)
-    st.subheader('Reference and dynamics')
-    speed=st.slider('Nominal reference speed (m/s)',0.0,1.0,0.40,0.01)
-    lookahead=st.slider('Lookahead L (m)',0.0,3.0,0.60,0.05,
-        help='Euclidean radius of the robot-centered circle used to select the forward path intersection.')
-    curvature_window=st.slider('3-point curvature half-window (m)',0.05,0.80,0.14,0.01,
-        help='Samples the path at carrot arc lengths s-h, s, s+h to calculate a signed circumcircle curvature. Smaller h is more local but more sensitive to sampled geometry.')
-    duration=st.slider('Duration (s)',5.,90.,30.,1.)
-    with st.expander('Dynamic Nav2-style replanning demo',expanded=False):
-        replan_enabled=st.checkbox('Replace path during the run',False,
-            help='Deterministic lateral detour with the same start and end. Not a collision-aware Nav2 planner.')
-        replan_time=st.slider('Path update time (s)',0.5,float(duration),min(8.0,float(duration)),0.5)
-        replan_offset=st.slider('Peak path detour (m)',-2.,2.,0.75,0.05)
-    dt=st.select_slider('Controller dt (s)',options=[0.01,0.02,0.05,0.1],value=0.05)
-    with st.expander('Robot motion limits',expanded=False):
-        vmax=st.slider('Max linear speed (m/s)',0.1,2.,0.60,0.05)
-        wmax=st.slider('Max angular speed (rad/s)',0.1,5.,1.50,0.1)
-        amax=st.slider('Max linear accel (m/s²)',0.1,5.,1.0,0.1)
-        alpha=st.slider('Max angular accel (rad/s²)',0.1,10.,2.0,0.2)
-        reverse=st.checkbox('Allow reverse (full SMC only)',value=False)
-        slowdown=st.slider('Endpoint slowdown length (m)',0.,3.,0.75,0.05)
-    with st.expander('SMC tuning',expanded=True):
-        ly=st.slider('lambda_y (1/m)',0.1,8.,2.5,0.1)
-        lx=st.slider('lambda_x (1/m)',0.,3.,0.6,0.1)
-        ks=st.slider('k_s (1/s)',0.1,6.,1.2,0.1)
-        kx=st.slider('k_x (1/s)',0.1,4.,0.8,0.1)
-        st.caption('SMC boundary-layer switching (separate from physical speed limits)')
-        use_sat=st.checkbox('Enable sat(s / phi) switching',value=True,
-            help='Disable to compare against the prior proportional-only controller.')
-        eta=st.slider('eta: angular switching strength (rad/s)',0.,3.,0.40,0.05)
-        phi=st.slider('phi: angular surface boundary width',0.01,2.,0.30,0.01)
-        eta_x=st.slider('eta_x: full-SMC ex switching (m/s)',0.,2.,0.25,0.05,
-            help='Only the full one- and two-surface controllers regulate ex with this term.')
-        phi_x=st.slider('phi_x: ex boundary width (m)',0.01,2.,0.30,0.01)
-        krho=st.slider('k_rho (1/s)',0.1,3.,0.8,0.1)
-        stop=st.slider('Heading stop threshold (deg)',10.,180.,70.,5.)
-        guard=st.number_input('Singularity threshold |1+lambda_y ex|',0.001,1.,0.06,0.01)
-    with st.expander('Path geometry',expanded=True):
-        length=st.slider('Path length (m)',4.,30.,14.,0.5)
-        rad=st.slider('Circle radius (m)',0.3,8.,2.,0.1)
-        zz_ang=st.slider('Zigzag heading change (deg)',5.,165.,90.,5.)
-        st.caption('Zigzag uses straight legs and sharp corners (no rounding).')
-        zz_leg=st.slider('Zigzag leg length (m)',0.5,7.,2.5,0.25)
-        zz_turns=st.slider('Zigzag turns',1,12,5)
-        smooth_min=st.slider('Smooth min local radius (m)',0.25,5.,0.9,0.05)
-        smooth_max=st.slider('Smooth max local radius (m)',0.5,15.,4.,0.25)
-        smooth_period=st.slider('Smooth curvature cycle length (m)',2.,20.,6.,0.5)
-    with st.expander('Evaluation thresholds',expanded=False):
-        settle_d=st.slider('Position tolerance (m)',0.02,1.,0.15,0.01)
-        settle_th=st.slider('Heading tolerance (deg)',2.,45.,10.,1.)
-        hold=st.slider('Required settle hold (s)',0.,5.,1.5,0.25)
-        warmup=st.slider('RMSE warmup (s)',0.,15.,3.,0.5)
+    st.header("Simulation configuration")
+    st.caption("Global settings apply to every experiment and controller.")
+    st.metric("Path point spacing","0.050 m")
+    st.metric("RK4 physics step","0.001 s")
+    st.caption("SMC/controller updates: 0.010 s; chart samples: 0.020 s")
+    duration=st.slider("Maximum simulation duration (s)",10.,120.,90.,5.)
+    cruise=st.slider("Nominal path reference vR (m/s)",0.05,0.52,0.30,0.01)
+    lookahead=st.slider("Discrete carrot lookahead (m)",0.10,2.0,0.60,0.05)
+    with st.expander("Success criteria", expanded=True):
+        pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01)
+        yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.)
+        st.caption("Closed paths must also complete at least 98.5% of one lap.")
+    with st.expander("SMC surface coefficients",expanded=False):
+        cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05)
+        cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05)
+        cth=st.number_input("c_theta",min_value=0.05,max_value=10.,value=1.4,step=0.05)
+        lam=st.number_input("lambda (1/m)",min_value=0.05,max_value=10.,value=2.0,step=0.1)
+        mu=st.number_input("mu (dimensionless, nonzero)",min_value=-10.0,max_value=10.0,value=1.0,step=0.1)
+    with st.expander("Exponential reaching gains",expanded=False):
+        kd=st.number_input("k_d (derivative surface)",min_value=0.1,max_value=12.,value=1.8,step=0.1)
+        ka=st.number_input("k_a (paired algebraic surface)",min_value=0.1,max_value=12.,value=2.0,step=0.1)
+        kx=st.number_input("k_x",min_value=0.1,max_value=12.,value=1.2,step=0.1)
+        ky=st.number_input("k_y",min_value=0.1,max_value=12.,value=1.2,step=0.1)
+        kth=st.number_input("k_theta",min_value=0.1,max_value=12.,value=1.8,step=0.1)
+        ks=st.number_input("k_s",min_value=0.1,max_value=12.,value=2.0,step=0.1)
+        guard=st.number_input("Singularity guard |denominator|",0.0001,0.1,0.01,0.001,format="%.4f")
+    st.caption(f"Motor envelope: {WHEEL_MAX_RPM:.0f} RPM, {WHEEL_MAX_MPS:.3f} m/s per wheel, "
+               f"{WHEEL_ACCEL_MAX:.3f} m/s² wheel acceleration, {WHEEL_BASE_M:.3f} m track.")
 
-cfg=Config(path=path,dx0=dx,dy0=dy,dtheta_deg=dth,
-    duration=duration,dt=dt,v_ref=speed,lookahead=lookahead,curvature_window=curvature_window,replan_time=(replan_time if replan_enabled else 0.),
-    replan_offset=replan_offset,length=length,
-    circle_radius=rad,zigzag_angle_deg=zz_ang,zigzag_leg=zz_leg,zigzag_turns=zz_turns,smooth_radius_min=smooth_min,smooth_radius_max=smooth_max,
-    smooth_period=smooth_period,lambda_y=ly,lambda_x=lx,k_s=ks,k_x=kx,k_rho=krho,
-    use_saturation=use_sat,eta=eta,phi=phi,eta_x=eta_x,phi_x=phi_x,
-    heading_stop_deg=stop,v_max=vmax,w_max=wmax,a_max=amax,alpha_max=alpha,
-    allow_reverse=reverse,slowdown_dist=slowdown,settle_distance=settle_d,
-    settle_heading_deg=settle_th,settle_hold=hold,warmup=warmup,singular_guard=guard)
+cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
+                pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
+                c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
+                k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
+                singular_guard=guard)
 try:
     cfg.validate()
 except ValueError as exc:
     st.error(str(exc));st.stop()
 
-st.info('The **truncated** laws deliberately omit omegaR and the full-law nonlinear denominator. '
-    'The **full** laws include curvature feedforward and a singularity guard. '
-    '**Boundary-layer switching is ' + ('ON' if cfg.use_saturation else 'OFF') + '**: '
-    'angular switching = eta * sat(s / phi); full laws also regulate ex with eta_x * sat(ex / phi_x). '
-    'Physical speed/acceleration clamps remain separate.')
-st.warning('The PP-circle target depends on the robot. Nominal vR and omegaR are feedforward, not the carrot\'s actual velocities. At sharp zigzag corners, the three-point window estimates a finite effective curvature even though exact curvature is undefined.')
+signature=sig_for(cfg)
+if st.session_state.study_signature != signature:
+    if st.session_state.study_signature is not None:
+        st.session_state.study_runs={}
+        st.session_state.study_failures={}
+        st.info("Simulation parameters changed. Prior run results were cleared; tolerance changes do not clear results.")
+    st.session_state.study_signature=signature
+runs:dict[tuple[str,str,str],Run]=st.session_state.study_runs
+failures:dict[tuple[str,str,str],str]=st.session_state.study_failures
 
+selected=selected_experiments()
+active_controllers=selected_controllers()
+completed=len(runs)
+st.caption(f"Saved results in this session: **{completed}/150** controller runs. "
+           f"Current selection: {len(selected)} experiments × {len(active_controllers)} controllers.")
 
-chosen=st.multiselect('Controllers to compare',CONTROLLERS,default=list(CONTROLLERS))
-if not chosen:
-    st.warning('Select at least one controller');st.stop()
-path_obj=make_path(cfg)
-runs=[simulate(cfg,name,path_obj) for name in chosen]
-
-st.markdown('### Robot trajectory and reference')
-fig=go.Figure()
-fig.add_trace(go.Scatter(x=path_obj.x,y=path_obj.y,mode='lines',
-    line=dict(color='#8b93a8',width=4,dash='dot'),name='Initial path'))
-replanned_path=make_replanned_path(path_obj,cfg.replan_offset) if cfg.replan_time>0 else None
-if replanned_path is not None:
-    fig.add_trace(go.Scatter(x=replanned_path.x,y=replanned_path.y,mode='lines',
-        line=dict(color='#d97706',width=2,dash='dash'),name='Replanned path'))
-for run in runs:
-    h=run.history
-    if not len(h['x']):continue
-    fig.add_trace(go.Scatter(x=h['x'],y=h['y'],mode='lines',name=run.controller,
-        customdata=np.column_stack([h['t'],h['path_error'],h['etheta']]),
-        hovertemplate='x=%{x:.2f} m, y=%{y:.2f} m<br>t=%{customdata[0]:.2f} s<br>Path error=%{customdata[1]:.3f} m<br>Heading error=%{customdata[2]:.2f} rad<extra>%{fullData.name}</extra>'))
-    fig.add_trace(go.Scatter(x=[h['x'][0]],y=[h['y'][0]],mode='markers',marker=dict(size=9,symbol='circle-open'),
-        showlegend=False,name='Start'))
-    fig.add_trace(go.Scatter(x=[h['x'][-1]],y=[h['y'][-1]],mode='markers',marker=dict(size=10,symbol='x'),
-        showlegend=False,name='End'))
-fig.update_layout(height=480,margin=dict(l=10,r=10,b=15,t=15),xaxis_title='X (m)',yaxis_title='Y (m)',
-    legend=dict(orientation='h',y=-0.2),yaxis_scaleanchor='x',hovermode='closest')
-st.plotly_chart(fig,use_container_width=True)
-
-with st.expander('Inspect the PP lookahead circle and sampled curvature', expanded=True):
-    names_available = [r.controller for r in runs if len(r.history['t'])]
-    if names_available:
-        selected = st.selectbox('Controller to inspect', names_available, key='pp_inspect_controller')
-        selected_run = next(r for r in runs if r.controller == selected)
-        h = selected_run.history
-        if len(h['t']) > 1:
-            ti = st.slider('Simulation time to inspect (s)', 0.0, float(h['t'][-1]),
-                           min(5.0, float(h['t'][-1])), step=float(cfg.dt),
-                           key='pp_inspect_time')
+# Inspector selection is available throughout all six tabs.
+exp_labels=[f"{NAMES[p]} / {c}" for p in PATHS for c in STARTS]
+with st.container():
+    cols=st.columns([3,2,4])
+    with cols[0]:
+        selected_exp=st.selectbox("Inspect experiment",exp_labels,key="inspect_experiment")
+    with cols[1]:
+        inspect_controller=st.selectbox("Inspect controller",CONTROLLERS,key="inspect_controller")
+    pp_label,cc=selected_exp.split(" / ")
+    inspect_path=next(k for k,v in NAMES.items() if v==pp_label)
+    inspect_key=(inspect_path,cc,inspect_controller)
+    inspecting=runs.get(inspect_key)
+    with cols[2]:
+        if inspecting is None:
+            st.caption("Run this experiment in Tab 1 to enable synchronized history inspection.")
+            inspect_t=0.0
         else:
-            ti = float(h['t'][0])
-            st.caption('Only one timestep was simulated (controller may have stopped early).')
-        i = int(np.argmin(np.abs(h['t'] - ti)))
-        cx, cy = float(h['x'][i]), float(h['y'][i])
-        rx, ry = float(h['rx'][i]), float(h['ry'][i])
-        inspect_path = replanned_path if (replanned_path is not None and h['path_revision'][i]) else path_obj
-        proj_x, proj_y = inspect_path.sample(float(h['path_s'][i]))[:2]
-        a = np.linspace(0., 2 * np.pi, 200)
-        demo = go.Figure()
-        demo.add_trace(go.Scatter(x=inspect_path.x,y=inspect_path.y,mode='lines',
-            line=dict(width=3,color='#87909f'),name='Planner path'))
-        demo.add_trace(go.Scatter(x=cx + lookahead * np.cos(a),
-            y=cy + lookahead * np.sin(a),mode='lines',
-            line=dict(color='#2563eb',width=2,dash='dash'),name='Lookahead circle'))
-        demo.add_trace(go.Scatter(x=[cx,rx],y=[cy,ry],mode='lines',
-            line=dict(color='#d97706',width=2),name='Carrot distance'))
-        demo.add_trace(go.Scatter(x=[cx],y=[cy],mode='markers',
-            marker=dict(symbol='square',size=14,color='#2563eb'),name='Robot'))
-        demo.add_trace(go.Scatter(x=[proj_x],y=[proj_y],mode='markers',
-            marker=dict(symbol='diamond',size=11,color='#10b981'),name='Closest point'))
-        demo.add_trace(go.Scatter(x=[rx],y=[ry],mode='markers',
-            marker=dict(symbol='circle',size=13,color='#d97706'),name='Carrot'))
-        demo.update_layout(height=420,margin=dict(l=10,r=10,b=10,t=15),
-            xaxis_title='X (m)',yaxis_title='Y (m)',yaxis_scaleanchor='x')
-        st.plotly_chart(demo,use_container_width=True)
-        b1,b2,b3,b4 = st.columns(4)
-        b1.metric('Robot–carrot distance',f"{h['carrot_radial_distance'][i]:.3f} m")
-        b2.metric('Circle radius',f'{lookahead:.3f} m')
-        b3.metric('Estimated curvature',f"{h['kappa_ref'][i]:+.3f} 1/m")
-        b4.metric('Nominal omegaR',f"{h['omegaR'][i]:+.3f} rad/s")
-        if bool(h['carrot_fallback'][i]):
-            st.info('No exact forward circle intersection at this timestep: the controller uses a fallback point.')
-rows=[{'Controller':r.controller,**r.metrics} for r in runs]
-results=pd.DataFrame(rows)
-st.markdown('### Performance comparison')
-important=['Controller','status','path_rmse_m','max_path_m','final_path_m','reference_rmse_m',
-           'final_ex_m','final_ey_m','final_etheta_deg','settle_s','converged',
-           'travel_m','angular_effort_rad','limited_pct','min_abs_den','carrot_fallback_pct']
-st.dataframe(results[important].round(4),use_container_width=True,hide_index=True)
-st.download_button('Download current metrics CSV',data=results.to_csv(index=False),file_name='smc_metrics.csv',mime='text/csv')
+            max_t=float(inspecting.history["t"][-1]);step=float(cfg.log_dt)
+            upper=max(step,round(max_t/step)*step)
+            prior=float(st.session_state.get("inspect_time",0.))
+            if prior>upper:st.session_state.inspect_time=upper
+            inspect_t=st.slider("Linked robot / carrot history time (s)",0.,upper,
+                                min(5.,upper) if "inspect_time" not in st.session_state else st.session_state.inspect_time,
+                                step,key="inspect_time")
 
-names=[r.controller for r in runs]
-st.markdown('### Time histories')
-tab_error,tab_cmd,tab_slide,tab_ref,tab_phase=st.tabs(['Tracking errors','Velocity commands','Sliding surfaces','Reference / geometry','Phase portraits'])
-
-def lines(runset,series,labels,units):
-    fig=make_subplots(rows=len(series),cols=1,shared_xaxes=True,vertical_spacing=0.08,
-                      subplot_titles=labels)
-    for idx,key in enumerate(series):
-        for r in runset:
-            h=r.history
-            if not len(h['t']):continue
-            y=h[key]*180/math.pi if units[idx]=='deg' else h[key]
-            fig.add_trace(go.Scatter(x=h['t'],y=y,mode='lines',name=r.controller,
-                legendgroup=r.controller,showlegend=idx==0),row=idx+1,col=1)
-        fig.update_yaxes(title_text=units[idx],row=idx+1,col=1)
-    fig.update_xaxes(title_text='Simulation time (s)',row=len(series),col=1)
-    fig.update_layout(height=250*len(series),margin=dict(l=20,r=20,b=20,t=40),
-                      legend=dict(orientation='h',y=-0.12))
-    return fig
-
-with tab_error:
-    st.plotly_chart(lines(runs,['ex','ey','etheta','path_error'],['Longitudinal ex','Lateral ey','Heading eθ','Geometric path error'],['m','m','deg','m']),use_container_width=True)
-with tab_cmd:
-    st.plotly_chart(lines(runs,['v','omega','desired_v','desired_omega'],['Applied linear speed','Applied angular speed','Unclamped requested linear speed','Unclamped requested angular speed'],['m/s','rad/s','m/s','rad/s']),use_container_width=True)
-with tab_slide:
-    st.caption('For the one-surface full law: s1 = eθ + λy ey + λx ex. For two-surface full law: s1 = ex, s2 = eθ + λy ey. Truncated versions show s2 only.')
-    st.plotly_chart(lines(runs,['s1','s2','denom','switch_omega_term','switch_v_term'],
-        ['Sliding variable s1','Sliding variable s2','1 + lambda_y ex denominator',
-         'Angular switching numerator term','Longitudinal ex switching term'],
-        ['mixed','mixed','-','rad/s','m/s']),use_container_width=True)
-    st.caption('Angular switching term is shown before division by the full-law denominator D. '
-        'The one-surface full controller also couples the ex switching term into its angular numerator.')
-with tab_ref:
-    st.caption('Actual geometric target rates are finite differences of consecutive carrot positions/headings. '
-        'The full SMC formulas currently receive **nominal** vR and omegaR, NOT these measured target rates.')
-    st.plotly_chart(lines(runs,
-        ['vR','omegaR','actual_ref_longitudinal','actual_ref_omega','actual_ref_lateral',
-         'kappa_ref','carrot_radial_distance','reference_s'],
-        ['Nominal reference vR','Nominal angular feedforward omegaR',
-         'Measured carrot longitudinal speed','Measured carrot angular rate',
-         'Measured carrot lateral speed (unicycle mismatch)',
-         'Curvature estimated/known at reference','Euclidean robot–carrot distance',
-         'Reference path arc position'],
-        ['m/s','rad/s','m/s','rad/s','m/s','1/m','m','m']),use_container_width=True)
+# Always keep tab names and order stable.
+tab_setup,tab_carrot,tab_trajectory,tab_control,tab_rmse,tab_summary=st.tabs([
+    "1 · Experiments", "2 · Path & Carrot", "3 · Trajectory Inspector",
+    "4 · Controller Analysis", "5 · RMSE & Convergence", "6 · Final Summary",
+])
 
 
-with tab_phase:
-    st.caption('Phase portraits show how each **simulated controller trajectory** moves through error/state space. '
-        'Start = circle, end = X, arrows = direction of time. These are observed trajectories, not a vector field or a stability proof.')
-    plane = st.selectbox('Phase plane', PHASE_PLANES, key='smc_phase_plane')
-    arrows = st.checkbox('Show progression arrows', True, key='smc_phase_arrows')
-    ideal = st.checkbox('Show ideal sliding reaching law', False, key='smc_phase_ideal',
-        disabled=(plane != 'Angular sliding surface vs rate'),
-        help='The theoretical ds/dt = -ks*s - eta*sat(s/phi); not generally the true derivative of the PP carrot tracking error.')
-    portrait = go.Figure()
-    palette = ['#636efa', '#ef553b', '#00cc96', '#ab63fa']
-    rendered = 0
-    for index, r in enumerate(runs):
-        data = phase_portrait(r.history, r.controller, plane)
-        xx, yy, tt = data['x'], data['y'], data['t']
-        if len(xx) == 0:
-            continue
-        color = palette[CONTROLLERS.index(r.controller) % len(palette)]
-        boundaries = np.r_[0, np.flatnonzero(data['break_before']), len(xx)]
-        for j, (lo, hi) in enumerate(zip(boundaries[:-1], boundaries[1:])):
-            if hi <= lo: continue
-            valid = np.isfinite(xx[lo:hi]) & np.isfinite(yy[lo:hi])
-            if not np.any(valid): continue
-            portrait.add_trace(go.Scattergl(
-                x=np.where(valid, xx[lo:hi], np.nan),
-                y=np.where(valid, yy[lo:hi], np.nan),
-                customdata=tt[lo:hi], mode='lines',
-                line=dict(width=2.5, color=color),
-                name=r.controller, legendgroup=r.controller, showlegend=(j==0),
-                hovertemplate='x=%{x:.3f}<br>y=%{y:.3f}<br>t=%{customdata:.2f} s<extra>%{fullData.name}</extra>'))
-            rendered += 1
-            if arrows and hi-lo > 2:
-                # Use arrows in DATA coordinates, so their tips indicate actual
-                # phase trajectory progression, including differing axis scales.
-                for k in np.unique(np.linspace(lo+1, hi-1, min(7, hi-lo-1), dtype=int)):
-                    previous = max(lo, k - max(1, (hi-lo)//75))
-                    if not (np.isfinite(xx[k]) and np.isfinite(yy[k]) and
-                            np.isfinite(xx[previous]) and np.isfinite(yy[previous])):
-                        continue
-                    if math.hypot(xx[k]-xx[previous], yy[k]-yy[previous]) < 1e-9:
-                        continue
-                    portrait.add_annotation(x=float(xx[k]), y=float(yy[k]),
-                        ax=float(xx[previous]), ay=float(yy[previous]),
-                        xref='x', yref='y', axref='x', ayref='y',
-                        showarrow=True, arrowhead=2, arrowsize=1, arrowwidth=1.5,
-                        arrowcolor=color, opacity=0.85)
-        for which, symbol, size in ((0, 'circle-open', 12), (-1, 'x', 11)):
-            if np.isfinite(xx[which]) and np.isfinite(yy[which]):
-                portrait.add_trace(go.Scatter(
-                    x=[xx[which]], y=[yy[which]], mode='markers',
-                    marker=dict(symbol=symbol, size=size, color=color, line=dict(width=2,color=color)),
-                    name=('Start' if which==0 else 'End') + ': ' + r.controller,
-                    legendgroup=r.controller, showlegend=False,
-                    hovertemplate=('Start' if which==0 else 'End') +
-                        '<br>x=%{x:.3f}<br>y=%{y:.3f}<extra>%{fullData.name}</extra>'))
-    portrait.add_hline(y=0, line_width=1, line_dash='dot', line_color='#8993a5')
-    portrait.add_vline(x=0, line_width=1, line_dash='dot', line_color='#8993a5')
-    if plane == 'Angular sliding surface vs rate':
-        portrait.add_vrect(x0=-cfg.phi, x1=cfg.phi, fillcolor='#6b7280',
-            opacity=0.09, line_width=0,
-            annotation_text='Boundary layer ±φ', annotation_position='top left')
-        if ideal and rendered:
-            magnitude = max((float(np.nanmax(np.abs(phase_portrait(r.history, r.controller, plane)['x'])))
-                             for r in runs if len(r.history['t'])), default=1.)
-            values = np.linspace(-max(magnitude, cfg.phi), max(magnitude, cfg.phi), 250)
-            predicted = -cfg.k_s * values
-            if cfg.use_saturation:
-                predicted = predicted - cfg.eta * np.clip(values / cfg.phi, -1., 1.)
-            portrait.add_trace(go.Scatter(x=values, y=predicted, mode='lines',
-                line=dict(color='#666', width=2, dash='dash'),
-                name='Ideal reaching law (not PP target dynamics)'))
-    portrait.update_layout(height=590, margin=dict(l=15,r=15,b=15,t=20),
-        xaxis_title=data['x_label'] if rendered else 'Phase X',
-        yaxis_title=data['y_label'] if rendered else 'Phase Y',
-        legend=dict(orientation='h',y=-0.18), hovermode='closest')
-    st.plotly_chart(portrait, use_container_width=True)
-    if not rendered:
-        st.info('No valid phase samples: the selected controller may have stopped at initialization.')
-    if 'rate' in plane.lower():
-        st.caption('Observed rates are numerical time derivatives of simulated histories. '
-            'A path replan can jump the carrot, so derivatives crossing the update are omitted; '
-            'wrapped heading is unwrapped before differentiation. Sharp corners can still create abrupt changes.')
-    if plane == 'Angular sliding surface vs rate':
-        st.caption('Truncated controllers and full two-surface SMC use s = eθ + λy ey; '
-            'full one-surface SMC uses s = eθ + λy ey + λx ex. '
-            'The gray band shows |s| <= φ. Because the reference is a PP carrot, the ideal reaching law '
-            'is a conceptual comparison, not a guaranteed trajectory.')
-    if plane == 'Lateral error vs heading error':
-        st.caption('Because the target is a positive-lookahead carrot, the phase origin need not be the '
-            'equilibrium of geometric path following. Compare trajectories with path RMSE as well.')
+with tab_setup:
+    st.subheader("25 experiments: five paths × five initial poses")
+    st.caption("Initial offsets are in the starting path's body frame. A closed path ends at its starting pose, "
+               "but must complete one lap before reaching the goal can count as success.")
+    colA,colB,colC=st.columns([1,1,4])
+    colA.button("Select all 25",on_click=select_all,args=(True,),use_container_width=True)
+    colB.button("Clear selection",on_click=select_all,args=(False,),use_container_width=True)
+    header=st.columns([1.3,1,1,1,1,1])
+    header[0].markdown("**Path**")
+    for i,c in enumerate(STARTS):header[i+1].markdown(f"**{c}**")
+    for p in PATHS:
+        columns=st.columns([1.3,1,1,1,1,1])
+        columns[0].markdown(f"**{NAMES[p]}**")
+        for i,c in enumerate(STARTS):
+            with columns[i+1]:st.checkbox(f"{p}/{c}",key=f"exp_{p}_{c}",label_visibility="collapsed")
+    st.caption("a: x=-1 m; b: x=-2, y=+1, θ=-5°; c: y=+1, θ=+15°; "
+               "d: x=-2, y=-1, θ=-135°; e: x=-1, θ=180°")
+    st.subheader("LaTeX controller selection")
+    left,right=st.columns(2)
+    for parent,controls in ((left,CONTROLLERS[:3]),(right,CONTROLLERS[3:])):
+        with parent:
+            st.markdown("**Case I · derivative-containing surfaces**" if controls[0]=="I.3" else
+                        "**Case II · error-only surfaces**")
+            for name in controls:
+                st.checkbox(name,key=f"controller_{name}",help=" / ".join(SURFACES[name]))
+                st.latex(r"s_1="+SURFACES[name][0]+r",\quad s_2="+SURFACES[name][1])
+    st.info("This study uses exponential reaching only (no saturation term). The discrete carrot "
+            "is not a smooth feasible reference, so surface Lyapunov proofs are theoretical rather "
+            "than guarantees for every sampled-path experiment.")
+    controls=st.columns([2,2,3])
+    run_selected=controls[0].button("Run selected experiments",type="primary",use_container_width=True)
+    run_all=controls[1].button("Run all 25 × 6",use_container_width=True)
+    controls[2].caption("Results remain in this Streamlit session until a simulation parameter changes.")
+    if run_selected or run_all:
+        todo=[(p,c,name) for p,c in ([(p,c) for p in PATHS for c in STARTS] if run_all else selected_experiments())
+              for name in (CONTROLLERS if run_all else selected_controllers())]
+        if not todo:st.warning("Select at least one experiment and one controller.")
+        else:
+            progress_widget=st.progress(0)
+            progress_text=st.empty()
+            for i,key in enumerate(todo):
+                progress_text.caption(f"Simulating {NAMES[key[0]]}/{key[1]} — {key[2]} ({i+1}/{len(todo)})")
+                if key not in runs:
+                    try:
+                        runs[key]=simulate(*key,cfg)
+                        failures.pop(key,None)
+                    except Exception as exc:
+                        failures[key]=f"{type(exc).__name__}: {exc}"
+                progress_widget.progress((i+1)/len(todo))
+            progress_text.caption(f"Completed {len(todo)} requested controller experiments.")
+            st.session_state.study_runs=runs
+            st.session_state.study_failures=failures
+            if any(k in failures for k in todo):
+                st.warning("Some runs raised execution errors; their cells are marked ERROR.")
+            st.rerun()
+    st.caption("Path goal types: point is stationary pose regulation; square/circle are one-lap closed "
+               "paths; straight/sine are open paths. No endpoint-specific speed scaling is applied.")
 
-with st.expander('Download full data and save/replay comparison'):
-    all_hist=[]
-    for r in runs:
-        frame=pd.DataFrame(r.history)
-        frame.insert(0,'controller',r.controller)
-        all_hist.append(frame)
-    st.download_button('Download trajectory histories CSV',pd.concat(all_hist).to_csv(index=False),
-                       file_name='smc_trajectories.csv',mime='text/csv')
-    st.download_button('Download configuration JSON',json.dumps(asdict(cfg),indent=2),
-                       file_name='smc_config.json',mime='application/json')
-    if 'saved_comparisons' not in st.session_state:st.session_state.saved_comparisons=[]
-    if st.button('Save this comparison to session'):
-        st.session_state.saved_comparisons.append({'config':asdict(cfg),'metrics':rows})
-        st.success('Saved in this browser session (not on disk).')
-    saved=st.session_state.saved_comparisons
-    st.caption(f'{len(saved)} comparisons saved in this browser session')
-    if saved:
-        st.download_button('Export saved comparisons JSON',json.dumps(saved,indent=2,default=str),
-                           file_name='smc_saved_comparisons.json',mime='application/json')
-        if st.button('Clear saved comparisons'):st.session_state.saved_comparisons=[];st.rerun()
 
-st.divider()
-st.markdown('### Batch benchmark (4 paths × 4 starting poses × 4 controllers)')
-st.caption('64 simulations using PP-circle references. See failing / singular runs rather than filtering them out.')
-if st.button('Run all 64 cases',type='primary'):
-    with st.spinner('Running benchmark...'):
-        table=pd.DataFrame(batch(cfg))
-    st.session_state['batch_table']=table
-if 'batch_table' in st.session_state:
-    table=st.session_state['batch_table']
-    st.dataframe(table.round(4),use_container_width=True,hide_index=True)
-    chart=go.Figure()
+with tab_carrot:
+    st.subheader("Discrete 5 cm path and Nav2-inspired waypoint carrot")
+    path=make_path(inspect_path,cfg.path_spacing)
+    st.caption(f"{NAMES[inspect_path]} · {len(path.xy)} discrete poses · polyline length {path.length:.3f} m · "
+               "maximum consecutive chord {np.max(np.diff(path.arc)) if len(path.arc)>1 else 0.:.3f} m")
+    if inspecting is None:
+        x0,y0,th0=start_pose(path,cc)
+        i=0; h=None
+        rx,ry=x0,y0
+        carrot_i=0
+        st.info("Run an experiment to replay the robot-dependent carrot. The static path profile below is available now.")
+    else:
+        h=inspecting.history
+        i=int(np.argmin(abs(h["t"]-inspect_t)))
+        rx,ry=float(h["x"][i]),float(h["y"][i]);th0=float(h["theta"][i])
+        carrot_i=int(h["carrot_index"][i])
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=path.xy[:,0],y=path.xy[:,1],mode="lines+markers",
+                line=dict(color="#94A3B8",width=2),marker=dict(size=4,color="#64748B"),
+                name="Discrete planner path",customdata=np.arange(len(path.xy)),
+                hovertemplate="Path point #%{customdata}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[rx],y=[ry],mode="markers",
+                marker=dict(size=13,color="#2563EB",symbol="triangle-up"),name="Robot"))
+    n_unique=len(path.xy)-1 if path.closed else len(path.xy)
+    neighbor_ids=([max(0,carrot_i-1),carrot_i,min(len(path.xy)-1,carrot_i+1)]
+                  if not path.closed else [(carrot_i-1)%n_unique,carrot_i%n_unique,(carrot_i+1)%n_unique])
+    colors=["#9333EA","#F59E0B","#9333EA"]
+    for j,ni in enumerate(neighbor_ids):
+        fig.add_trace(go.Scatter(x=[path.xy[ni,0]],y=[path.xy[ni,1]],mode="markers",
+            marker=dict(size=15 if j==1 else 11,color=colors[j],symbol="circle"),
+            name=("A (previous point)","B (carrot)","C (next point)")[j]))
+    phi=np.linspace(0,2*math.pi,160)
+    fig.add_trace(go.Scatter(x=rx+cfg.lookahead*np.cos(phi),y=ry+cfg.lookahead*np.sin(phi),
+             line=dict(color="#2563EB",dash="dot",width=1.5),mode="lines",name="Lookahead radius"))
+    fig.add_trace(go.Scatter(x=[rx,path.xy[carrot_i,0]],y=[ry,path.xy[carrot_i,1]],
+             mode="lines",line=dict(color="#F59E0B",dash="dash"),name="Robot → carrot"))
+    fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
+    panel_plot(fig,530,True)
+    c1,c2,c3,c4=st.columns(4)
+    c1.metric("Carrot waypoint",f"#{carrot_i}")
+    c2.metric("Three-point curvature",f"{path.kappa[carrot_i]:+.3f} 1/m")
+    c3.metric("Nominal linear vR",f"{0. if inspect_path=='point' else cfg.v_ref:.3f} m/s")
+    c4.metric("Nominal angular ωR",f"{path.kappa[carrot_i]*(0. if inspect_path=='point' else cfg.v_ref):+.3f} rad/s")
+    st.caption("The selected carrot is an **existing discrete waypoint** (no interpolation). "
+               "Its tangent and curvature come from the point and its two neighbors. "
+               "This is a controlled Nav2-inspired experiment, not an exact RPP carrot copy.")
+    fig=go.Figure()
+    path_rate=(0.0 if inspect_path=="point" else cfg.v_ref)
+    fig.add_trace(sample_line(path.arc,np.full(len(path.arc),path_rate),"vR along path (m/s)","#0D9488"))
+    fig.add_trace(sample_line(path.arc,path_rate*path.kappa,"ωR along path (rad/s)","#DC2626"))
+    fig.update_layout(xaxis_title="Discrete path arc length s (m)",yaxis_title="Reference speed")
+    panel_plot(fig,320)
+    if inspecting is not None:
+        fig=go.Figure()
+        fig.add_trace(sample_line(h["t"],h["vR"],"vR(t)","#0D9488"))
+        fig.add_trace(sample_line(h["t"],h["omegaR"],"ωR(t)","#DC2626"))
+        fig.add_trace(sample_line(h["t"],h["kappaR"],"κR(t) 1/m","#9333EA"))
+        fig.add_vline(x=inspect_t,line_dash="dash",line_color="#64748B")
+        fig.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Nominal reference")
+        panel_plot(fig,350)
+        st.caption(f"Discrete carrot index changes observed: {inspecting.carrot_jumps}. "
+                   "The nominal vR and ωR are **not the true derivatives** of a robot-dependent carrot; "
+                   "carrot switches create nonsmooth reference events.")
+
+
+with tab_trajectory:
+    st.subheader(f"Trajectory overlay · {NAMES[inspect_path]} / {cc}")
+    chosen_runs=[runs[(inspect_path,cc,n)] for n in CONTROLLERS if (inspect_path,cc,n) in runs]
+    path=make_path(inspect_path)
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=path.xy[:,0],y=path.xy[:,1],mode="lines+markers",
+             marker=dict(size=3),line=dict(color="#64748B",dash="dot",width=2.5),name="Reference path"))
+    if path.closed:
+        fig.add_trace(go.Scatter(x=[path.xy[0,0]],y=[path.xy[0,1]],mode="markers",
+                marker=dict(size=11,color="#0D9488",symbol="diamond"),name="Lap start / goal"))
+    for rr in chosen_runs:
+        hh=rr.history
+        fig.add_trace(sample_line(hh["x"],hh["y"],rr.controller,PALETTE[rr.controller]))
+        fig.add_trace(go.Scatter(x=[hh["x"][-1]],y=[hh["y"][-1]],mode="markers",
+                marker=dict(size=8,color=PALETTE[rr.controller],symbol="x"),
+                showlegend=False,name=rr.controller+" end"))
+    # All cases use pose-tolerance at final waypoint.
+    goal=path.xy[-1]
+    angle=np.linspace(0,2*math.pi,120)
+    fig.add_trace(go.Scatter(x=goal[0]+pos_tol*np.cos(angle),y=goal[1]+pos_tol*np.sin(angle),
+                mode="lines",line=dict(color="#0D9488",dash="dash"),name="Goal radius"))
+    if inspecting is not None:
+        hh=inspecting.history;i=int(np.argmin(np.abs(hh["t"]-inspect_t)))
+        fig.add_trace(go.Scatter(x=[hh["x"][i]],y=[hh["y"][i]],mode="markers",
+            marker=dict(size=14,color=PALETTE[inspect_controller],symbol="triangle-up"),
+            name=f"{inspect_controller} @ {hh['t'][i]:.2f}s"))
+        fig.add_trace(go.Scatter(x=[hh["carrot_x"][i]],y=[hh["carrot_y"][i]],mode="markers",
+            marker=dict(size=12,color="#F59E0B"),name="Carrot"))
+    fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
+    panel_plot(fig,580,True)
+    if inspecting is not None:
+        m=evaluate(inspecting,pos_tol,yaw_tol)
+        a,b,c,d=st.columns(4)
+        a.metric("Status",m["status"])
+        b.metric("RMSE",f"{m['rmse_m']:.3f} m")
+        c.metric("First goal entry",f"{m['success_s']:.3f} s" if m["success"] else "Not reached")
+        d.metric("Wheel-limited updates",f"{m['limited_pct']:.1f}%")
+        if inspecting.failure:
+            if m["success"]:
+                st.caption(f"Note: continued simulation encountered a later failure at "
+                           f"t={inspecting.failure_time:.3f}s, AFTER its first successful goal entry.")
+            else:
+                st.error(f"Controller failure at t={inspecting.failure_time:.3f}s: {inspecting.failure}")
+    elif not chosen_runs:st.info("No trajectory saved for this experiment. Run it from Tab 1.")
+
+
+with tab_control:
+    st.subheader("Controller dynamics and reaching-law diagnostics")
+    if inspecting is None:
+        st.info("Select and run a controller to inspect its tracking errors and sliding surfaces.")
+    else:
+        h=inspecting.history
+        st.latex(r"s_1="+SURFACES[inspect_controller][0]+r",\qquad s_2="+SURFACES[inspect_controller][1])
+        st.caption(f"Command reconstruction: {inspecting.command_type or 'algebraic velocities'}. "
+                   "The data shows the physically limited result, not an assumed exact reaching law.")
+        a,b,c,d=st.tabs(["Tracking errors","Velocity & acceleration","Sliding surfaces","Phase portraits"])
+        with a:
+            f=go.Figure()
+            for key,label,color in (("ex","e_x (m)","#2563EB"),("ey","e_y (m)","#D97706"),
+                                    ("etheta","e_theta (rad)","#A855F7"),
+                                    ("signed_cross_track","Signed cross-track (m)","#0D9488")):
+                f.add_trace(sample_line(h["t"],h[key],label,color))
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Tracking error / mixed units")
+            panel_plot(f)
+        with b:
+            f=go.Figure()
+            for key,label,color in (("v","Actual v (m/s)","#0D9488"),
+                                    ("omega","Actual omega (rad/s)","#DC2626"),
+                                    ("v_cmd","Requested v","#0D9488"),
+                                    ("omega_cmd","Requested omega","#DC2626")):
+                f.add_trace(sample_line(h["t"],h[key],label,color,
+                          "dot" if key.endswith("_cmd") else None))
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (different units)")
+            panel_plot(f)
+            f=go.Figure()
+            f.add_trace(sample_line(h["t"],h["vdot_cmd"],"Derived v_dot (m/s²)","#2563EB"))
+            f.add_trace(sample_line(h["t"],h["wdot_cmd"],"Derived omega_dot (rad/s²)","#9333EA"))
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Commanded acceleration")
+            panel_plot(f,320)
+        with c:
+            f=go.Figure()
+            for key,col in (("s1","#2563EB"),("s2","#9333EA")):
+                f.add_trace(sample_line(h["t"],h[key],key,col))
+            f.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (different units)")
+            panel_plot(f)
+            if inspect_controller in ("I.4","II.3"):
+                f=go.Figure()
+                f.add_trace(sample_line(h["t"],h["ex"],"Singular denominator e_x (m)","#DC2626"))
+                f.add_hline(y=cfg.singular_guard,line_dash="dot",line_color="#D97706")
+                f.add_hline(y=-cfg.singular_guard,line_dash="dot",line_color="#D97706")
+                panel_plot(f,270)
+            if inspect_controller in ("I.3","II.2"):
+                f=go.Figure()
+                f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],"D=1+lambda*e_x","#DC2626"))
+                f.add_hline(y=0,line_dash="dash",line_color="#64748B")
+                panel_plot(f,270)
+        with d:
+            phase=go.Figure()
+            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),mode="lines",
+                         line=dict(color=PALETTE[inspect_controller]),name="Observed state"))
+            phase.add_trace(go.Scatter(x=[h["ey"][0]],y=[np.degrees(h["etheta"][0])],
+                         mode="markers",marker=dict(color="#0D9488",size=10),name="Start"))
+            phase.update_layout(xaxis_title="e_y (m)",yaxis_title="e_theta (deg)")
+            panel_plot(phase,410)
+            for key,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
+                              cfg.k_x if inspect_controller=="II.2" else
+                              cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
+                             ("s2",cfg.k_a if inspect_controller.startswith("I") else cfg.k_s)):
+                rate=np.gradient(h[key],h["t"]) if len(h["t"])>1 else np.full_like(h[key],np.nan)
+                jumps=np.r_[False,np.diff(h["carrot_index"])!=0] if len(h["t"]) else np.zeros(0,bool)
+                rate[jumps]=np.nan
+                if len(rate)>1:rate[:-1][jumps[1:]]=np.nan
+                f=go.Figure()
+                f.add_trace(go.Scatter(x=h[key],y=rate,mode="lines+markers",
+                           marker=dict(size=3),name=f"Observed d{key}/dt"))
+                finite=h[key][np.isfinite(h[key])]
+                if len(finite):
+                    line_x=np.linspace(float(np.min(finite)),float(np.max(finite)),100)
+                    f.add_trace(sample_line(line_x,-gain*line_x,f"Ideal -{gain:.2f}{key}","#DC2626","dash"))
+                f.update_layout(xaxis_title=f"{key} (surface units)",yaxis_title="Surface rate (units/s)")
+                panel_plot(f,340)
+            st.caption("Rate estimates at carrot changes are omitted: the discrete reference jumps, "
+                       "so a smooth-reference Lyapunov derivative cannot be asserted there.")
+
+
+with tab_rmse:
+    st.subheader("RMSE, success tolerance, and convergence")
+    same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS if (inspect_path,cc,c) in runs]
+    if not same_case:
+        st.info("Run this experiment to compare error and cumulative RMSE curves.")
+    else:
+        f=go.Figure()
+        for rr in same_case:
+            tt=np.asarray(rr.history["t"])
+            gd=np.asarray(rr.history["goal_distance"])
+            f.add_trace(sample_line(tt,gd,rr.controller,PALETTE[rr.controller]))
+            met=evaluate(rr,pos_tol,yaw_tol)
+            if met["success"]:
+                f.add_vline(x=met["success_s"],line=dict(color=PALETTE[rr.controller],dash="dot",width=1))
+        f.add_hline(y=pos_tol,line_dash="dash",line_color="#0D9488")
+        f.update_layout(xaxis_title="t (s)",yaxis_title="Distance to final pose (m)")
+        f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
+        panel_plot(f)
+        if inspect_path!="point":
+            xtrack_tol=st.slider("Cross-track inspection zone (m)",0.01,0.6,0.10,0.01,
+                                 key="track_inspection_tolerance")
+            f=go.Figure()
+            for rr in same_case:
+                f.add_trace(sample_line(rr.history["t"],rr.history["signed_cross_track"],
+                                        rr.controller,PALETTE[rr.controller]))
+            f.add_hrect(y0=-xtrack_tol,y1=xtrack_tol,fillcolor="#94A3B8",opacity=0.15,
+                        line_width=0,annotation_text="Cross-track zone")
+            f.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Signed cross-track error (m)")
+            panel_plot(f)
+        f=go.Figure()
+        for rr in same_case:
+            t,rmse=cumulative_rmse(rr)
+            every=max(1,round(cfg.log_dt/cfg.dt))
+            f.add_trace(sample_line(t[::every],rmse[::every],rr.controller,PALETTE[rr.controller]))
+            result=evaluate(rr,pos_tol,yaw_tol)
+            if result["success"]:
+                f.add_vline(x=result["success_s"],line_color=PALETTE[rr.controller],
+                            line_dash="dot",line_width=1)
+        f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
+        f.update_layout(xaxis_title="t (s)",yaxis_title="Cumulative path RMSE (m)")
+        panel_plot(f)
+        outcomes=[(r,evaluate(r,pos_tol,yaw_tol)) for r in same_case]
+        common=min(float(m["evaluated_s"]) for _,m in outcomes if m["evaluated_s"]>0)
+        st.caption(f"Common comparison duration: {common:.3f} s, the shortest evaluated run interval. "
+                   "RMSE integrals are computed from all 1 ms physics samples.")
+        outcome_rows=[]
+        for rr,m in outcomes:
+            outcome_rows.append(dict(Controller=rr.controller,Status=m["status"],
+                **{"RMSE (m)":round(m["rmse_m"],4),
+                   "Common-duration RMSE (m)":round(common_duration_rmse(rr,common),4),
+                   "First success (s)":round(m["success_s"],3) if m["success"] else None,
+                   "Evaluated duration (s)":round(m["evaluated_s"],3)}))
+        st.dataframe(pd.DataFrame(outcome_rows),hide_index=True,use_container_width=True)
+        st.caption("Success for a closed path also requires one completed lap; goal radius alone is insufficient. "
+                   "A failed run's RMSE is truncated at failure or timeout and must not be ranked as a success.")
+
+
+with tab_summary:
+    st.subheader("Final scorecard: every experiment × every controller")
+    st.caption("Each cell shows RMSE (m) until the FIRST qualifying goal entry, "
+               "or until failure/timeout. Point RMSE measures goal distance; other paths use finite-polyline distance. "
+               "✔ = success, * T = timeout, * S = singular, * F = other "
+               "failure, ERROR = simulation error, — = not run. Only successful RMSE values are "
+               "included in success rankings.")
+    table_rows=[];all_meta={}
+    for p in PATHS:
+        for c in STARTS:
+            row={"Experiment":f"{NAMES[p]} / {c}"}
+            for name in CONTROLLERS:
+                key=(p,c,name)
+                if key in runs:
+                    label,met=status_label(runs[key],pos_tol,yaw_tol)
+                    row[name]=label
+                    all_meta[key]=met
+                elif key in failures:
+                    row[name]="ERROR"
+                else:
+                    row[name]="—"
+            table_rows.append(row)
+    summary=pd.DataFrame(table_rows)
+    st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
+            selection_mode="single-cell",key="rmse_summary_selection",use_container_width=True,
+            height=25*34+45)
+    st.caption("Select an RMSE cell to load that case/controller in Tabs 2–5. "
+               "The asterisk denotes a censored, incomplete run, even if its RMSE is small.")
+    failure_rows=[]
+    for (path_name,case,name),met in all_meta.items():
+        if not met["success"]:
+            failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
+                "Controller":name,"Status":met["status"],
+                "Evaluated to (s)":round(met["evaluated_s"],3),
+                "Partial RMSE (m)":round(met["rmse_m"],4),
+                "Failure reason":met["failure"] or "Goal tolerance not reached"})
+    for (path_name,case,name),message in failures.items():
+        failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
+            "Controller":name,"Status":"ERROR","Evaluated to (s)":None,
+            "Partial RMSE (m)":None,"Failure reason":message})
+    with st.expander(f"Detailed failures ({len(failure_rows)} incomplete cases)"):
+        if failure_rows:
+            st.dataframe(pd.DataFrame(failure_rows),hide_index=True,use_container_width=True)
+        else:st.caption("No incomplete cases among the simulations so far.")
+    common_rmse_by_key={}
+    for p in PATHS:
+        for case in STARTS:
+            present=[(p,case,n) for n in CONTROLLERS if (p,case,n) in all_meta]
+            if not present:continue
+            horizons=[all_meta[key]["evaluated_s"] for key in present if all_meta[key]["evaluated_s"]>0]
+            if not horizons:continue
+            common=min(horizons)
+            for key in present:
+                common_rmse_by_key[key]=common_duration_rmse(runs[key],common)
+    rank=[]
     for name in CONTROLLERS:
-        sub=table[table['controller']==name]
-        chart.add_trace(go.Bar(name=name,x=[f"{p} / {c}" for p,c in zip(sub['path'],sub['case'])],
-                               y=sub['path_rmse_m']))
-    chart.update_layout(barmode='group',height=460,yaxis_title='Path RMSE (m)',
-                        xaxis_tickangle=-35,margin=dict(l=15,r=15,b=25,t=15))
-    st.plotly_chart(chart,use_container_width=True)
-    st.download_button('Download all 64 metrics CSV',table.to_csv(index=False),
-                       file_name='smc_batch_64.csv',mime='text/csv')
+        checked=[(p,c,name) for p in PATHS for c in STARTS if (p,c,name) in all_meta]
+        passed=[all_meta[key] for key in checked if all_meta[key]["success"]]
+        errors_count=sum((p,c,name) in failures for p in PATHS for c in STARTS)
+        rank.append({"Controller":name,"Attempted":len(checked)+errors_count,"Success / 25":len(passed),
+             "Successful mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed])) if passed else math.nan,
+             "Median success time (s)":float(np.median([m["success_s"] for m in passed])) if passed else math.nan,
+             "Mean common-duration RMSE (m)":float(np.mean([common_rmse_by_key[key] for key in checked
+                                                              if key in common_rmse_by_key])) if checked else math.nan,
+             "Singular":sum(all_meta[key]["status"]=="SINGULAR" for key in checked),
+             "Other failed/timeouts":sum(all_meta[key]["status"] in ("TIMEOUT","FAILED") for key in checked),
+             "Engine errors":errors_count})
+    ranking=pd.DataFrame(rank)
+    ranking=ranking.sort_values(["Success / 25","Successful mean RMSE (m)",
+                                  "Median success time (s)","Singular"],
+                                 ascending=[False,True,True,True],na_position="last")
+    st.subheader("Controller ranking")
+    st.caption("Rank order: successful experiment count first, then mean RMSE of successful runs, "
+               "then median success time and singularity count. Mean common-duration RMSE is a "
+               "separate, uncensored-duration diagnostic; it is NOT used to reward failed runs.")
+    st.dataframe(ranking,hide_index=True,use_container_width=True)
+    if len(all_meta)+len(failures)<25*len(CONTROLLERS):
+        st.warning("Provisional ranking: fewer than 150 runs are available. "
+                   "Compare controllers only when they have run the same cases.")
+    by_path=[]
+    for p in PATHS:
+        for name in CONTROLLERS:
+            meta=[all_meta[(p,c,name)] for c in STARTS if (p,c,name) in all_meta]
+            successful=[m for m in meta if m["success"]]
+            by_path.append(dict(Path=NAMES[p],Controller=name,Attempted=len(meta),
+                               Successful=len(successful),
+                               **{"Mean successful RMSE (m)":round(float(np.mean([m["rmse_m"] for m in successful])),4)
+                                  if successful else math.nan}))
+    with st.expander("Success by path family",expanded=True):
+        st.dataframe(pd.DataFrame(by_path),hide_index=True,use_container_width=True)
+    csv=summary.to_csv(index=False).encode("utf-8")
+    st.download_button("Download 25 × 6 RMSE matrix CSV",data=csv,
+                       file_name="smc_25x6_rmse.csv",mime="text/csv")
+    st.download_button("Download controller ranking CSV",data=ranking.to_csv(index=False).encode("utf-8"),
+                       file_name="smc_controller_ranking.csv",mime="text/csv")
+    if inspecting is not None:
+        with st.expander("Export inspected controller time histories",expanded=False):
+            st.download_button("Download inspected sampled history CSV",
+                  data=pd.DataFrame(inspecting.history).to_csv(index=False).encode("utf-8"),
+                  file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
+                  mime="text/csv")
 
-st.caption('Kinematic simulation only. Dynamic replanning demo uses a synthetic lateral path detour; '
-    'there is no live Nav2/Gazebo integration or collision-avoidance planner.')
+st.caption("Model scope: kinematic differential drive with 100 RPM / 0.25 s wheel limits; "
+           "the discrete robot-dependent waypoint is not a twice-differentiable feasible "
+           "reference. This lab is a numerical comparison, not a new full-pose Lyapunov proof.")

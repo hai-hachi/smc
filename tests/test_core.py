@@ -12,6 +12,38 @@ class SMCTests(unittest.TestCase):
             self.assertTrue(np.all(np.diff(p.s)>0),name)
             self.assertTrue(np.all(np.isfinite(p.x)))
             self.assertTrue(np.all(np.isfinite(p.kappa)))
+    def test_configurable_discrete_path_resolution(self):
+        for name in PATHS:
+            fine = make_path(Config(path=name, path_resolution=0.04))
+            coarse = make_path(Config(path=name, path_resolution=0.4))
+            self.assertGreater(len(fine.s), len(coarse.s), name)
+            self.assertTrue(np.all(np.diff(coarse.s) > 0), name)
+            self.assertTrue(np.all(np.isfinite(coarse.x)), name)
+
+    def test_nav2_carrot_modes_run_in_simulation(self):
+        for mode in ('legacy', 'nav2_jazzy', 'nav2_rolling', 'sampled_waypoint'):
+            cfg = Config(path='straight', path_resolution=0.25,
+                         carrot_mode=mode, duration=1.0, dt=0.05,
+                         dx0=0., dy0=0., dtheta_deg=0.)
+            result = simulate(cfg, CONTROLLERS[0])
+            self.assertGreater(len(result.history['t']), 2, mode)
+            for key in ('lookahead_effective', 'kappa_pp',
+                        'carrot_nearest_index', 'carrot_segment_start',
+                        'carrot_segment_end', 'carrot_segment_fraction',
+                        'carrot_status_code'):
+                self.assertEqual(len(result.history[key]),
+                                 len(result.history['t']), (mode, key))
+                self.assertTrue(np.all(np.isfinite(result.history[key])), (mode, key))
+            self.assertTrue(np.all(result.history['carrot_segment_fraction'] >= 0))
+            self.assertTrue(np.all(result.history['carrot_segment_fraction'] <= 1))
+
+    def test_nav2_path_resolution_does_not_change_controller_timestep(self):
+        for spacing in (0.02, 0.2, 0.5):
+            cfg = Config(path='straight', path_resolution=spacing,
+                         carrot_mode='nav2_jazzy', duration=0.5, dt=0.05)
+            result = simulate(cfg, CONTROLLERS[0])
+            self.assertAlmostEqual(result.history['t'][1] - result.history['t'][0], 0.05)
+
     def test_straight_projection(self):
         p=make_path(Config(path='straight'))
         s,y=p.project(3.,2.)
