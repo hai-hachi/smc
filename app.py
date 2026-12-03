@@ -352,7 +352,12 @@ with tab_carrot:
     fig.add_trace(go.Scatter(x=[rx,path.xy[carrot_i,0]],y=[ry,path.xy[carrot_i,1]],
              mode="lines",line=dict(color="#F59E0B",dash="dash"),name="Robot → carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
-    panel_plot(fig,530,True)
+    all_x=np.r_[path.xy[:,0],h["x"]] if h is not None else path.xy[:,0]
+    all_y=np.r_[path.xy[:,1],h["y"]] if h is not None else path.xy[:,1]
+    pad=max(0.3,cfg.lookahead+0.15)
+    fig.update_xaxes(range=[float(np.min(all_x))-pad,float(np.max(all_x))+pad])
+    fig.update_yaxes(range=[float(np.min(all_y))-pad,float(np.max(all_y))+pad])
+    panel_plot(fig,530,True,key=f"carrot-geometry-{inspect_path}-{cc}-{inspect_controller}")
     c1,c2,c3,c4=st.columns(4)
     c1.metric("Carrot waypoint",f"#{carrot_i}")
     c2.metric("Three-point curvature",f"{path.kappa[carrot_i]:+.3f} 1/m")
@@ -366,7 +371,7 @@ with tab_carrot:
     fig.add_trace(sample_line(path.arc,np.full(len(path.arc),path_rate),"vR along path (m/s)","#0D9488"))
     fig.add_trace(sample_line(path.arc,path_rate*path.kappa,"ωR along path (rad/s)","#DC2626"))
     fig.update_layout(xaxis_title="Discrete path arc length s (m)",yaxis_title="Reference speed")
-    panel_plot(fig,320)
+    panel_plot(fig,320,key=f"carrot-path-reference-{inspect_path}")
     if inspecting is not None:
         fig=go.Figure()
         fig.add_trace(sample_line(h["t"],h["vR"],"vR(t)","#0D9488"))
@@ -374,7 +379,7 @@ with tab_carrot:
         fig.add_trace(sample_line(h["t"],h["kappaR"],"κR(t) 1/m","#9333EA"))
         fig.add_vline(x=inspect_t,line_dash="dash",line_color="#64748B")
         fig.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Nominal reference")
-        panel_plot(fig,350)
+        panel_plot(fig,350,key=f"carrot-reference-history-{inspect_path}-{cc}-{inspect_controller}")
         st.caption(f"Discrete carrot index changes observed: {inspecting.carrot_jumps}. "
                    "The nominal vR and ωR are **not the true derivatives** of a robot-dependent carrot; "
                    "carrot switches create nonsmooth reference events.")
@@ -392,10 +397,10 @@ with tab_trajectory:
                 marker=dict(size=11,color="#0D9488",symbol="diamond"),name="Lap start / goal"))
     for rr in chosen_runs:
         hh=rr.history
-        fig.add_trace(sample_line(hh["x"],hh["y"],rr.controller,PALETTE[rr.controller]))
+        fig.add_trace(sample_line(hh["x"],hh["y"],nice(rr.controller),PALETTE[rr.controller]))
         fig.add_trace(go.Scatter(x=[hh["x"][-1]],y=[hh["y"][-1]],mode="markers",
                 marker=dict(size=8,color=PALETTE[rr.controller],symbol="x"),
-                showlegend=False,name=rr.controller+" end"))
+                showlegend=False,name=nice(rr.controller)+" end"))
     # All cases use pose-tolerance at final waypoint.
     goal=path.xy[-1]
     angle=np.linspace(0,2*math.pi,120)
@@ -405,18 +410,25 @@ with tab_trajectory:
         hh=inspecting.history;i=int(np.argmin(np.abs(hh["t"]-inspect_t)))
         fig.add_trace(go.Scatter(x=[hh["x"][i]],y=[hh["y"][i]],mode="markers",
             marker=dict(size=14,color=PALETTE[inspect_controller],symbol="triangle-up"),
-            name=f"{inspect_controller} @ {hh['t'][i]:.2f}s"))
+            name=f"{nice(inspect_controller)} · current"))
         fig.add_trace(go.Scatter(x=[hh["carrot_x"][i]],y=[hh["carrot_y"][i]],mode="markers",
             marker=dict(size=12,color="#F59E0B"),name="Carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
-    panel_plot(fig,580,True)
+    xbounds=[path.xy[:,0]];ybounds=[path.xy[:,1]]
+    for rr in chosen_runs:
+        xbounds.append(rr.history["x"]);ybounds.append(rr.history["y"])
+    all_x=np.concatenate(xbounds);all_y=np.concatenate(ybounds)
+    pad=max(0.3,pos_tol+0.35)
+    fig.update_xaxes(range=[float(np.min(all_x))-pad,float(np.max(all_x))+pad])
+    fig.update_yaxes(range=[float(np.min(all_y))-pad,float(np.max(all_y))+pad])
+    panel_plot(fig,580,True,key=f"trajectory-{inspect_path}-{cc}")
     if inspecting is not None:
         m=evaluate(inspecting,pos_tol,yaw_tol)
         a,b,c,d=st.columns(4)
         a.metric("Status",m["status"])
         b.metric("RMSE",f"{m['rmse_m']:.3f} m")
-        c.metric("First goal entry",f"{m['success_s']:.3f} s" if m["success"] else "Not reached")
-        d.metric("Wheel-limited updates",f"{m['limited_pct']:.1f}%")
+        c.metric("Settling time Ts",f"{m['settling_s']:.3f} s" if m["success"] else "Not reached")
+        d.metric("ISE",f"{m['ise_m2s']:.3f} m²·s")
         if inspecting.failure:
             if m["success"]:
                 st.caption(f"Note: continued simulation encountered a later failure at "
@@ -434,7 +446,7 @@ with tab_control:
         h=inspecting.history
         st.latex(r"s_1="+SURFACES[inspect_controller][0]+r",\qquad s_2="+SURFACES[inspect_controller][1])
         st.caption(f"Command reconstruction: {inspecting.command_type or 'algebraic velocities'}. "
-                   "The data shows the physically limited result, not an assumed exact reaching law.")
+                   "Physical wheel limits are " + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
         a,b,c,d=st.tabs(["Tracking errors","Velocity & acceleration","Sliding surfaces","Phase portraits"])
         with a:
             f=go.Figure()
