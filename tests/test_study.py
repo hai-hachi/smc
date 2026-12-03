@@ -1,0 +1,193 @@
+"""Regression and semantics tests for six-tab SMC study engine."""
+import math
+import unittest
+import numpy as np
+
+from smc_lab.study import (
+    PATHS, STARTS, CONTROLLERS, SURFACES, StudyConfig, _CommandMemory,
+    _carrot_index, _reference, _rk4_step, WHEEL_ACCEL_MAX, WHEEL_BASE_M,
+    WHEEL_MAX_MPS, SingularController, controller_command, cumulative_rmse,
+    evaluate, common_duration_rmse, make_path, simulate, start_pose, wrap,
+)
+
+
+class StudyGeometryTests(unittest.TestCase):
+    def test_five_paths_have_five_centimeter_or_finer_spacing(self):
+        for name in PATHS:
+            with self.subTest(path=name):
+                p=make_path(name)
+                if name=="point":
+                    self.assertEqual(len(p.xy),1)
+                    self.assertEqual(p.length,0)
+                else:
+                    lengths=np.linalg.norm(np.diff(p.xy,axis=0),axis=1)
+                    self.assertLessEqual(max(lengths),0.05+1e-8)
+                    self.assertGreater(min(lengths),1e-8)
+                    self.assertTrue(np.all(np.diff(p.arc)>0))
+                    self.assertGreater(len(p.xy),100)
+                    self.assertTrue(np.all(np.isfinite(p.kappa)))
+
+    def test_closed_paths_finish_at_start_with_same_heading(self):
+        for name in ("square","circle"):
+            p=make_path(name)
+            self.assertTrue(p.closed)
+            np.testing.assert_allclose(p.xy[0],p.xy[-1],atol=1e-7)
+            self.assertAlmostEqual(wrap(p.yaw[-1]-p.yaw[0]),0.,places=8)
+        for name in ("point","straight","sine"):
+            self.assertFalse(make_path(name).closed)
+
+    def test_square_has_exact_right_angle_and_finite_numeric_curvature(self):
+        p=make_path("square")
+        i=int(np.argmin(np.linalg.norm(p.xy-np.array([4.,0.]),axis=1)))
+        self.assertAlmostEqual(p.xy[i,0],4.,places=6)
+        self.assertAlmostEqual(p.xy[i,1],0.,places=6)
+        self.assertAlmostEqual(p.kappa[i],math.sqrt(2)/.05,delta=1e-4)
+
+    def test_circle_curvature_and_start_pose(self):
+        p=make_path("circle")
+        self.assertAlmostEqual(float(np.median(p.kappa[:-1])),0.5,delta=1e-2)
+        self.assertAlmostEqual(p.yaw[0],0,places=6)
+
+    def test_offsets_are_relative_to_initial_heading(self):
+        for name in PATHS:
+            p=make_path(name)
+            p0x,p0y=p.xy[0]
+            yaw=float(p.yaw[0])
+            for case,(dx,dy,dt) in STARTS.items():
+                x,y,theta=start_pose(p,case)
+                local_x=math.cos(yaw)*(x-p0x)+math.sin(yaw)*(y-p0y)
+                local_y=-math.sin(yaw)*(x-p0x)+math.cos(yaw)*(y-p0y)
+                self.assertAlmostEqual(local_x,dx,places=6)
+                self.assertAlmostEqual(local_y,dy,places=6)
+                self.assertAlmostEqual(wrap(theta-yaw),wrap(math.radians(dt)),places=6)
+
+    def test_discrete_carrot_snaps_to_a_path_pose(self):
+        p=make_path("straight")
+        i=_carrot_index(p,0.,0.,0,0.6)
+        self.assertIn(i,(12,13))
+        self.assertGreaterEqual(math.dist(p.xy[i],(0.,0.)),0.6-1e-10)
+        self.assertAlmostEqual(_reference(p,i,0.3).v,0.3,places=6)
+
+    def test_point_has_stationary_nominal_reference(self):
+        p=make_path("point")
+        r=_reference(p,0,0.3)
+        self.assertEqual((r.v,r.omega,r.curvature),(0.,0.,0.))
+
+
+class ControllerEquationTests(unittest.TestCase):
+    def test_exact_six_labels(self):
+        self.assertEqual(CONTROLLERS,("I.3","I.4","I.5","II.2","II.3","II.4"))
+        self.assertEqual(set(SURFACES),set(CONTROLLERS))
+
+    def test_ii2_reaching_laws_are_algebraically_enforced_before_limits(self):
+        c=StudyConfig()
+        ref=_reference(make_path("circle"),33,c.v_ref)
+        pose=(1.,-0.25,.4)
+        v,w=.2,-.1
+        z=controller_command("II.2",c,pose,v,w,ref,_CommandMemory(),c.control_dt)
+        ex,ey,eth=z["ex"],z["ey"],z["eth"]
+        dedx=ref.v*math.cos(eth)-z["v_cmd"]+z["w_cmd"]*ey
+        dedy=ref.v*math.sin(eth)-z["w_cmd"]*ex
+        dedth=ref.omega-z["w_cmd"]
+        self.assertAlmostEqual(dedx,-c.k_x*ex,places=10)
+        self.assertAlmostEqual(dedth+c.lam*dedy,-c.k_s*(eth+c.lam*ey),places=10)
+
+    def test_ii4_reaching_laws_are_algebraically_enforced_before_limits(self):
+        c=StudyConfig()
+        ref=_reference(make_path("straight"),35,c.v_ref)
+        z=controller_command("II.4",c,(0.,.2,.4),.1,.2,ref,_CommandMemory(),c.control_dt)
+        ex,ey,eth=z["ex"],z["ey"],z["eth"]
+        dx=ref.v*math.cos(eth)-z["v_cmd"]+z["w_cmd"]*ey
+        dy=ref.v*math.sin(eth)-z["w_cmd"]*ex
+        dth=ref.omega-z["w_cmd"]
+        self.assertAlmostEqual(dth,-c.k_theta*eth,places=9)
+        self.assertAlmostEqual(dy+c.mu*dx,-c.k_s*(ey+c.mu*ex),places=9)
+
+    def test_singular_designs_reject_zero_longitudinal_error(self):
+        c=StudyConfig()
+        ref=_reference(make_path("straight"),0,0.3)
+        # At (0,-1,0), e_x=0 exactly, e_y=1.
+        for name in ("I.4","II.3"):
+            with self.subTest(controller=name):
+                with self.assertRaisesRegex(SingularController,"e_x"):
+                    controller_command(name,c,(0.,-1.,0.),0.,0.,ref,_CommandMemory(),c.control_dt)
+
+    def test_no_silent_denominator_regularization(self):
+        c=StudyConfig(lam=2.)
+        ref=_reference(make_path("straight"),0,0.3)
+        # e_x = -0.5 => D=0
+        for name in ("I.3","II.2"):
+            with self.subTest(controller=name):
+                with self.assertRaisesRegex(SingularController,"D ="):
+                    controller_command(name,c,(0.5,0.,0.),0.,0.,ref,_CommandMemory(),c.control_dt)
+
+    def test_rk4_with_equal_wheel_accelerations(self):
+        z=(0.,0.,0.,0.,0.)
+        for _ in range(1000):
+            z=_rk4_step(z,.2,.2,.001)
+        self.assertAlmostEqual(z[0],.1,places=6)
+        self.assertAlmostEqual(z[1],0.,places=6)
+        self.assertAlmostEqual(z[2],0.,places=6)
+        self.assertAlmostEqual(z[3],.2,places=6)
+        self.assertAlmostEqual(z[4],.2,places=6)
+
+
+class SimulationEvaluationTests(unittest.TestCase):
+    def test_run_all_six_short_and_1ms_history(self):
+        cfg=StudyConfig(duration=.5)
+        for name in CONTROLLERS:
+            with self.subTest(name=name):
+                r=simulate("straight","a",name,cfg)
+                self.assertEqual(len(r.fine["goal_distance"]),501)
+                self.assertAlmostEqual(r.history["t"][1]-r.history["t"][0],.02)
+                self.assertTrue(np.all(np.isfinite(r.fine["integral_e2"])))
+                self.assertTrue(np.all(np.diff(r.fine["integral_e2"])>=-1e-9))
+                self.assertIn(evaluate(r)["status"],("SUCCESS","SINGULAR","FAILED","TIMEOUT"))
+
+    def test_success_time_is_first_goal_entry_and_excludes_future_error(self):
+        r=simulate("straight","a","II.2",StudyConfig(duration=25.))
+        m=evaluate(r)
+        self.assertTrue(m["success"])
+        self.assertLess(m["success_s"],25.)
+        self.assertAlmostEqual(m["rmse_m"],common_duration_rmse(r,m["success_s"]),delta=1e-5)
+        self.assertLessEqual(m["final_goal_error_m"],r.config.pos_tolerance+1e-5)
+
+    def test_tolerance_reevaluation_does_not_mutate_simulation(self):
+        r=simulate("straight","a","II.2",StudyConfig(duration=25.))
+        fine_before=r.fine["integral_e2"].copy()
+        loose=evaluate(r,.4,20.)
+        tight=evaluate(r,.05,3.)
+        self.assertLessEqual(loose["success_s"],tight["success_s"] if tight["success"] else math.inf)
+        np.testing.assert_array_equal(r.fine["integral_e2"],fine_before)
+
+    def test_closed_loop_cannot_succeed_without_one_lap(self):
+        r=simulate("circle","a","II.2",StudyConfig(duration=2.))
+        # Even absurdly permissive goal tolerances cannot register a completed lap.
+        m=evaluate(r,100.,180.)
+        self.assertFalse(m["success"])
+        self.assertLess(r.fine["progress"][-1],r.path_data.length*.985)
+
+    def test_failed_or_singular_runs_keep_partial_rmse(self):
+        r=simulate("straight","c","I.4",StudyConfig(duration=6.))
+        m=evaluate(r)
+        self.assertEqual(m["status"],"SINGULAR")
+        self.assertGreater(m["rmse_m"],0.)
+        self.assertTrue(math.isnan(m["success_s"]))
+        self.assertTrue(r.failure)
+
+    def test_point_case_uses_distance_to_goal_instead_of_path_projection(self):
+        cfg=StudyConfig(duration=.2)
+        r=simulate("point","a","II.2",cfg)
+        self.assertAlmostEqual(r.fine["goal_distance"][0],1.0,places=6)
+        _,rmse=cumulative_rmse(r)
+        self.assertAlmostEqual(rmse[0],1.0,places=6)
+
+    def test_no_endpoint_slowdown_in_reference(self):
+        for path_type in ("straight","square","circle","sine"):
+            path=make_path(path_type)
+            for idx in (0,len(path.xy)//2,len(path.xy)-1):
+                self.assertAlmostEqual(_reference(path,idx,0.3).v,0.3)
+
+
+if __name__=="__main__":
+    unittest.main()
