@@ -69,6 +69,7 @@ class StudyConfig:
     duration: float = 90.0
     v_ref: float = 0.30
     lookahead: float = 0.60
+    limit_physical: bool = False  # rated wheel speed / acceleration envelope
     pos_tolerance: float = 0.10
     heading_tolerance_deg: float = 5.0
     c_x: float = 1.0
@@ -95,6 +96,8 @@ class StudyConfig:
             raise ValueError("Study fixes path pose resolution to <= 0.05 m")
         if self.v_ref < 0 or not math.isfinite(self.v_ref):
             raise ValueError("v_ref must be nonnegative")
+        if not isinstance(self.limit_physical, bool):
+            raise ValueError('limit_physical must be a boolean')
         if self.mu == 0 or not math.isfinite(self.mu):
             raise ValueError("mu must be nonzero")
         if not 0 < self.heading_tolerance_deg <= 180:
@@ -139,6 +142,7 @@ class Run:
     command_type: str = ""
     limit_fraction: float = 0.0
     carrot_jumps: int = 0
+    stop_time: float = math.nan
 
 
 def _chord_resample(polyline: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
@@ -331,22 +335,28 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
         dw_alg=(cfg.lam*vr*math.cos(eth)*deth-cfg.k_a**2*s2
                 -cfg.lam*wc*dex)/D
         dcv=Fx+ey*dw_alg+cfg.c_x*dex+cfg.k_d*s1
-        memory.vint=clamp(memory.vint+dcv*update_dt,-WHEEL_MAX_MPS,WHEEL_MAX_MPS)
+        memory.vint+=dcv*update_dt
+        if cfg.limit_physical:
+            memory.vint=clamp(memory.vint,-WHEEL_MAX_MPS,WHEEL_MAX_MPS)
         vc=memory.vint; method="integrated v_dot; direct omega"
     elif name=="I.4":
         s1=dey+cfg.c_y*ey;s2=eth+cfg.lam*ex
         if abs(ex)<cfg.singular_guard:raise SingularController("e_x near zero in omega_dot / e_x")
         dcw=(Fy+cfg.c_y*dey+cfg.k_d*s1)/ex
-        memory.wint=clamp(memory.wint+dcw*update_dt,
-                          -2*WHEEL_MAX_MPS/WHEEL_BASE_M,2*WHEEL_MAX_MPS/WHEEL_BASE_M)
+        memory.wint+=dcw*update_dt
+        if cfg.limit_physical:
+            memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
+                              2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
         vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+cfg.k_a*s2/cfg.lam
         method="direct v; integrated omega_dot"
     elif name=="I.5":
         s1=deth+cfg.c_theta*eth; s2=ex+cfg.mu*ey
         dcw=cfg.c_theta*deth+cfg.k_d*s1
-        memory.wint=clamp(memory.wint+dcw*update_dt,
-                          -2*WHEEL_MAX_MPS/WHEEL_BASE_M,2*WHEEL_MAX_MPS/WHEEL_BASE_M)
+        memory.wint+=dcw*update_dt
+        if cfg.limit_physical:
+            memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
+                              2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
         vc=vr*(math.cos(eth)+cfg.mu*math.sin(eth))+(ey-cfg.mu*ex)*wc+cfg.k_a*s2
         method="direct v; integrated omega_dot"
@@ -383,7 +393,7 @@ def _wheel_targets(v: float, w: float) -> tuple[float,float,bool]:
 
 @njit(cache=True)
 def _rk4_step(state: tuple[float,float,float,float,float],
-              a_left: float,a_right:float, dt:float) -> tuple[float,float,float,float,float]:
+              a_left: float,a_right:float, dt:float, limit_wheels:bool=True) -> tuple[float,float,float,float,float]:
     """Classical RK4 of chassis pose plus two accelerating wheel states."""
     x,y,th,ul,ur=state
     def f(theta,left,right):
@@ -396,8 +406,8 @@ def _rk4_step(state: tuple[float,float,float,float,float],
     return (x+dt*(k1x+2*k2x+2*k3x+k4x)/6,
             y+dt*(k1y+2*k2y+2*k3y+k4y)/6,
             th+dt*(k1th+2*k2th+2*k3th+k4th)/6,
-            clamp(ul+dt*a_left,-WHEEL_MAX_MPS,WHEEL_MAX_MPS),
-            clamp(ur+dt*a_right,-WHEEL_MAX_MPS,WHEEL_MAX_MPS))
+            clamp(ul+dt*a_left,-WHEEL_MAX_MPS,WHEEL_MAX_MPS) if limit_wheels else ul+dt*a_left,
+            clamp(ur+dt*a_right,-WHEEL_MAX_MPS,WHEEL_MAX_MPS) if limit_wheels else ur+dt*a_right)
 
 
 def simulate(path_name: str, start: str, controller: str,
@@ -473,12 +483,20 @@ def simulate(path_name: str, start: str, controller: str,
                 # The current step still appears in decimated history below.
                 current_cmd.update(v_cmd=float('nan'),w_cmd=float('nan'))
             if not failure:
-                target_l,target_r,speed_limited=_wheel_targets(
-                    current_cmd["v_cmd"],current_cmd["w_cmd"])
-                a_l=clamp((target_l-ul)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
-                a_r=clamp((target_r-ur)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
-                limited=bool(speed_limited or abs(target_l-ul)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10
-                             or abs(target_r-ur)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10)
+                if cfg.limit_physical:
+                    target_l,target_r,speed_limited=_wheel_targets(
+                        current_cmd["v_cmd"],current_cmd["w_cmd"])
+                    a_l=clamp((target_l-ul)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
+                    a_r=clamp((target_r-ur)/cfg.control_dt,-WHEEL_ACCEL_MAX,WHEEL_ACCEL_MAX)
+                    limited=bool(speed_limited or abs(target_l-ul)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10
+                                 or abs(target_r-ur)>WHEEL_ACCEL_MAX*cfg.control_dt+1e-10)
+                else:
+                    # Direct wheel velocity step; 1ms RK4 still integrates pose.
+                    target_l=current_cmd["v_cmd"]-0.5*WHEEL_BASE_M*current_cmd["w_cmd"]
+                    target_r=current_cmd["v_cmd"]+0.5*WHEEL_BASE_M*current_cmd["w_cmd"]
+                    state=(x,y,theta,target_l,target_r)
+                    a_l=a_r=0.0
+                    limited=False
                 limit_count+=int(limited);control_count+=1
         if step%log_steps==0 or step==max_steps or failure:
             ex,ey,eth=_error(x,y,theta,car.x,car.y,car.heading)
@@ -504,7 +522,7 @@ def simulate(path_name: str, start: str, controller: str,
         if failure:
             break
         if step<max_steps:
-            state=_rk4_step(state,a_l,a_r,cfg.dt)
+            state=_rk4_step(state,a_l,a_r,cfg.dt,cfg.limit_physical)
             if not all(math.isfinite(z) for z in state) or any(abs(z)>1e5 for z in state[:3]):
                 failure="Nonfinite or diverging numerical state";failure_time=t+cfg.dt
                 break
