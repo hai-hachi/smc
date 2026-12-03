@@ -439,83 +439,160 @@ with tab_trajectory:
 
 
 with tab_control:
-    st.subheader("Controller dynamics and reaching-law diagnostics")
+    st.subheader("Controller dynamics, singularity and reaching-law diagnostics")
     if inspecting is None:
-        st.info("Select and run a controller to inspect its tracking errors and sliding surfaces.")
+        st.info("Select and run a controller to inspect tracking errors and sliding surfaces.")
     else:
         h=inspecting.history
+        idx=int(np.argmin(np.abs(h["t"]-inspect_t)))
+        prefix=f"{inspect_path}-{cc}-{inspect_controller}"
         st.latex(r"s_1="+SURFACES[inspect_controller][0]+r",\qquad s_2="+SURFACES[inspect_controller][1])
-        st.caption(f"Command reconstruction: {inspecting.command_type or 'algebraic velocities'}. "
-                   "Physical wheel limits are " + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
+        st.caption(f"Reconstruction: {inspecting.command_type or 'direct velocity commands'}. "
+                   "Physical wheel speed/acceleration limiting is "
+                   + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
         a,b,c,d=st.tabs(["Tracking errors","Velocity & acceleration","Sliding surfaces","Phase portraits"])
         with a:
             f=go.Figure()
-            for key,label,color in (("ex","e_x (m)","#2563EB"),("ey","e_y (m)","#D97706"),
+            for key,label,color in (("ex","e_x (m)","#2563EB"),
+                                    ("ey","e_y (m)","#D97706"),
                                     ("etheta","e_theta (rad)","#A855F7"),
                                     ("signed_cross_track","Signed cross-track (m)","#0D9488")):
                 f.add_trace(sample_line(h["t"],h[key],label,color))
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Tracking error / mixed units")
-            panel_plot(f)
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Tracking error (mixed units)")
+            panel_plot(f,key=f"tracking-errors-{prefix}")
         with b:
             f=go.Figure()
-            for key,label,color in (("v","Actual v (m/s)","#0D9488"),
-                                    ("omega","Actual omega (rad/s)","#DC2626"),
+            for key,label,color in (("v","Applied v (m/s)","#0D9488"),
+                                    ("omega","Applied omega (rad/s)","#DC2626"),
                                     ("v_cmd","Requested v","#0D9488"),
                                     ("omega_cmd","Requested omega","#DC2626")):
                 f.add_trace(sample_line(h["t"],h[key],label,color,
-                          "dot" if key.endswith("_cmd") else None))
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (different units)")
-            panel_plot(f)
+                            "dot" if key.endswith("_cmd") else None))
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (mixed units)")
+            panel_plot(f,key=f"velocity-{prefix}")
             f=go.Figure()
             f.add_trace(sample_line(h["t"],h["vdot_cmd"],"Derived v_dot (m/s²)","#2563EB"))
             f.add_trace(sample_line(h["t"],h["wdot_cmd"],"Derived omega_dot (rad/s²)","#9333EA"))
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
             f.update_layout(xaxis_title="t (s)",yaxis_title="Commanded acceleration")
-            panel_plot(f,320)
+            panel_plot(f,320,key=f"accel-{prefix}")
         with c:
             f=go.Figure()
-            for key,col in (("s1","#2563EB"),("s2","#9333EA")):
-                f.add_trace(sample_line(h["t"],h[key],key,col))
+            f.add_trace(sample_line(h["t"],h["s1"],"Sliding surface s1","#2563EB"))
+            f.add_trace(sample_line(h["t"],h["s2"],"Sliding surface s2","#9333EA"))
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (different units)")
-            panel_plot(f)
+            f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (mixed units)")
+            panel_plot(f,key=f"surfaces-time-{prefix}")
             if inspect_controller in ("I.4","II.3"):
                 f=go.Figure()
-                f.add_trace(sample_line(h["t"],h["ex"],"Singular denominator e_x (m)","#DC2626"))
-                f.add_hline(y=cfg.singular_guard,line_dash="dot",line_color="#D97706")
-                f.add_hline(y=-cfg.singular_guard,line_dash="dot",line_color="#D97706")
-                panel_plot(f,270)
-            if inspect_controller in ("I.3","II.2"):
+                f.add_trace(sample_line(h["t"],h["ex"],
+                             "Singular denominator e_x (m)","#DC2626"))
+                f.add_hline(y=cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="+ guard")
+                f.add_hline(y=-cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="- guard")
+                f.add_hline(y=0,line_dash="dash",line_color="#64748B",
+                            annotation_text="Singularity e_x=0")
+                f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+                f.update_layout(title="Singularity monitor: division by e_x",
+                                xaxis_title="Simulation time t (s)",
+                                yaxis_title="Denominator e_x (m)")
+                panel_plot(f,300,key=f"singularity-ex-{prefix}")
+                st.caption(f"The I.4 and II.3 inversions divide by e_x. "
+                           f"Guard threshold: |e_x| < {cfg.singular_guard:.4f} m.")
+            elif inspect_controller in ("I.3","II.2"):
                 f=go.Figure()
-                f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],"D=1+lambda*e_x","#DC2626"))
-                f.add_hline(y=0,line_dash="dash",line_color="#64748B")
-                panel_plot(f,270)
+                f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],
+                             "Denominator D=1+lambda e_x","#DC2626"))
+                f.add_hline(y=0,line_dash="dash",line_color="#64748B",
+                            annotation_text="Singularity D=0")
+                f.add_hline(y=cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="+ guard")
+                f.add_hline(y=-cfg.singular_guard,line_dash="dot",
+                            line_color="#D97706",annotation_text="- guard")
+                f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+                f.update_layout(title="Singularity monitor: D=1+lambda e_x",
+                                xaxis_title="Simulation time t (s)",
+                                yaxis_title="Dimensionless inversion denominator D")
+                panel_plot(f,300,key=f"singularity-D-{prefix}")
+                st.caption(f"The angular command is undefined for D=0 "
+                           f"(e_x=-1/lambda). Guard: |D| < {cfg.singular_guard:.4f}.")
         with d:
+            # Use identical numeric scales on both phase axes as requested,
+            # but keep distinct unit labels visible.
             phase=go.Figure()
-            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),mode="lines",
-                         line=dict(color=PALETTE[inspect_controller]),name="Observed state"))
-            phase.add_trace(go.Scatter(x=[h["ey"][0]],y=[np.degrees(h["etheta"][0])],
-                         mode="markers",marker=dict(color="#0D9488",size=10),name="Start"))
-            phase.update_layout(xaxis_title="e_y (m)",yaxis_title="e_theta (deg)")
-            panel_plot(phase,410)
-            for key,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
-                              cfg.k_x if inspect_controller=="II.2" else
-                              cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
-                             ("s2",cfg.k_a if inspect_controller.startswith("I") else cfg.k_s)):
-                rate=np.gradient(h[key],h["t"]) if len(h["t"])>1 else np.full_like(h[key],np.nan)
-                jumps=np.r_[False,np.diff(h["carrot_index"])!=0] if len(h["t"]) else np.zeros(0,bool)
+            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),
+                mode="lines",line=dict(color=PALETTE[inspect_controller],width=2),
+                name="Observed error trajectory"))
+            phase.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                marker=dict(size=11,color="#0D9488",symbol="cross"),
+                name="Error origin"))
+            phase.add_trace(go.Scatter(x=[h["ey"][idx]],y=[math.degrees(h["etheta"][idx])],
+                mode="markers",marker=dict(size=13,color="#F59E0B",
+                symbol="circle",line=dict(color="#111827",width=1)),
+                name="Current phase (history slider)"))
+            phase.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            phase.add_vline(x=0,line_dash="dot",line_color="#64748B")
+            phase.update_layout(title="Robot-frame error phase portrait",
+                xaxis_title="e_y (m)",yaxis_title="e_theta (degrees)")
+            panel_plot(phase,425,True,key=f"phase-errors-{prefix}")
+            st.caption("Equal numeric axis scales are used for inspection; "
+                       "e_y (metres) and e_theta (degrees) are different physical units.")
+            surf=go.Figure()
+            surf.add_trace(go.Scatter(x=h["s1"],y=h["s2"],mode="lines",
+                line=dict(color="#2563EB",width=2),name="(s1(t), s2(t))"))
+            surf.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                marker=dict(size=13,color="#0D9488",symbol="cross"),
+                name="Sliding manifold origin"))
+            surf.add_trace(go.Scatter(x=[h["s1"][idx]],y=[h["s2"][idx]],
+                mode="markers",marker=dict(size=14,color="#F59E0B",
+                line=dict(width=1,color="#111827")),
+                name="Current sliding phase"))
+            surf.add_hline(y=0,line_dash="dot",line_color="#64748B")
+            surf.add_vline(x=0,line_dash="dot",line_color="#64748B")
+            surf.update_layout(title="Sliding-surface phase portrait",
+                xaxis_title="s1 (its own units)",yaxis_title="s2 (its own units)")
+            panel_plot(surf,425,True,key=f"phase-surfaces-{prefix}")
+            st.caption("The origin (0,0) is the intersection of the two sliding surfaces. "
+                       "The amber dot follows the linked history slider.")
+            for surface,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
+                                      cfg.k_x if inspect_controller=="II.2" else
+                                      cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
+                                 ("s2",cfg.k_a if inspect_controller.startswith("I") else cfg.k_s)):
+                rate=(np.gradient(h[surface],h["t"]) if len(h["t"])>1
+                      else np.full_like(h[surface],np.nan))
+                jumps=(np.r_[False,np.diff(h["carrot_index"])!=0]
+                       if len(h["t"]) else np.zeros(0,bool))
                 rate[jumps]=np.nan
                 if len(rate)>1:rate[:-1][jumps[1:]]=np.nan
                 f=go.Figure()
-                f.add_trace(go.Scatter(x=h[key],y=rate,mode="lines+markers",
-                           marker=dict(size=3),name=f"Observed d{key}/dt"))
-                finite=h[key][np.isfinite(h[key])]
+                f.add_trace(go.Scatter(x=h[surface],y=rate,mode="lines+markers",
+                    marker=dict(size=3,color="#2563EB"),
+                    line=dict(color="#2563EB",width=1.4),
+                    name=f"Observed d{surface}/dt"))
+                finite=h[surface][np.isfinite(h[surface])]
                 if len(finite):
-                    line_x=np.linspace(float(np.min(finite)),float(np.max(finite)),100)
-                    f.add_trace(sample_line(line_x,-gain*line_x,f"Ideal -{gain:.2f}{key}","#DC2626","dash"))
-                f.update_layout(xaxis_title=f"{key} (surface units)",yaxis_title="Surface rate (units/s)")
-                panel_plot(f,340)
-            st.caption("Rate estimates at carrot changes are omitted: the discrete reference jumps, "
-                       "so a smooth-reference Lyapunov derivative cannot be asserted there.")
+                    bounds=np.linspace(min(0,float(np.min(finite))),
+                        max(0,float(np.max(finite))),100)
+                    f.add_trace(sample_line(bounds,-gain*bounds,
+                                 f"Ideal rate = -{gain:.2f} {surface}","#DC2626","dash"))
+                if math.isfinite(float(rate[idx])):
+                    f.add_trace(go.Scatter(x=[h[surface][idx]],y=[rate[idx]],
+                        mode="markers",marker=dict(size=13,color="#F59E0B"),
+                        name="Current surface/rate"))
+                f.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
+                    marker=dict(size=9,color="#0D9488",symbol="cross"),
+                    name="Ideal origin"))
+                f.update_layout(title=f"Surface rate: d{surface}/dt versus {surface}",
+                     xaxis_title=f"{surface} (surface units)",
+                     yaxis_title=f"d{surface}/dt (surface units/s)")
+                panel_plot(f,360,True,key=f"phase-rate-{surface}-{prefix}")
+            st.caption("Rate estimates at carrot switches are omitted because the "
+                       "discrete reference jumps; the ideal red line is ds/dt=-ks "
+                       "on smooth reference intervals, not a measured guarantee.")
 
 
 with tab_rmse:
