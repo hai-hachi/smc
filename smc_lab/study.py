@@ -439,6 +439,7 @@ def simulate(path_name: str, start: str, controller: str,
           "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
     hist={k:[] for k in keys}
     failure="";failure_time=math.nan
+    stop_time=math.nan
     cumulative_e2=0.0
     car=_reference(path,0,cfg.v_ref)
     current_cmd=dict(v_cmd=0.,w_cmd=0.,s1=math.nan,s2=math.nan,ex=math.nan,
@@ -462,7 +463,24 @@ def simulate(path_name: str, start: str, controller: str,
             cumulative_e2+=err_metric**2*cfg.dt
         for k,val in zip(fine_keys,(gdist,hdist,progress,cumulative_e2)):
             full[k].append(float(val))
-        if step%control_steps==0 and step<max_steps:
+        # Final-pose stop gate, not moving-carrot proximity.
+        # Test terminal body-frame ex, ey, etheta and require a completed
+        # lap on closed paths. Then cut both wheel commands immediately.
+        goal_ex,goal_ey,goal_eth=_error(x,y,theta,end_goal_x,end_goal_y,end_goal_heading)
+        lap_ok=not path.closed or progress>=0.985*path.length
+        goal_ok=(gdist<=cfg.pos_tolerance
+                 and abs(goal_ex)<=cfg.pos_tolerance
+                 and abs(goal_ey)<=cfg.pos_tolerance
+                 and abs(goal_eth)<=math.radians(cfg.heading_tolerance_deg)
+                 and lap_ok)
+        if goal_ok:
+            stop_time=t
+            state=(x,y,theta,0.0,0.0)
+            v=w=ul=ur=0.0
+            a_l=a_r=0.0
+            current_cmd.update(v_cmd=0.0,w_cmd=0.0,
+                               vdot_cmd=0.0,wdot_cmd=0.0)
+        if not goal_ok and step%control_steps==0 and step<max_steps:
             idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
@@ -498,7 +516,7 @@ def simulate(path_name: str, start: str, controller: str,
                     a_l=a_r=0.0
                     limited=False
                 limit_count+=int(limited);control_count+=1
-        if step%log_steps==0 or step==max_steps or failure:
+        if step%log_steps==0 or step==max_steps or failure or goal_ok:
             ex,ey,eth=_error(x,y,theta,car.x,car.y,car.heading)
             dex=car.v*math.cos(eth)-v+w*ey
             dey=car.v*math.sin(eth)-w*ex
@@ -519,7 +537,7 @@ def simulate(path_name: str, start: str, controller: str,
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
                     car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)
             for k,val in zip(keys,values):hist[k].append(float(val))
-        if failure:
+        if failure or goal_ok:
             break
         if step<max_steps:
             state=_rk4_step(state,a_l,a_r,cfg.dt,cfg.limit_physical)
@@ -530,7 +548,7 @@ def simulate(path_name: str, start: str, controller: str,
                {k:np.asarray(v,dtype=np.float64) for k,v in hist.items()},
                {k:np.asarray(v,dtype=np.float32) for k,v in full.items()},
                failure,failure_time,current_cmd["command_type"],
-               limit_count/max(1,control_count),carrot_jumps)
+               limit_count/max(1,control_count),carrot_jumps,stop_time)
 
 
 def evaluate(run: Run, position_tolerance:float|None=None,
@@ -559,6 +577,7 @@ def evaluate(run: Run, position_tolerance:float|None=None,
             "evaluated_s":duration,"rmse_m":rmse,"final_goal_error_m":float(gd[idx]),
             "final_heading_error_deg":float(math.degrees(heading[idx])),
             "failure":run.failure,"post_success_failure":bool(success and run.failure),
+            "ise_m2s":integral,"settling_s":duration if success else math.nan,
             "carrot_jumps":run.carrot_jumps,
             "limited_pct":100*run.limit_fraction}
 
