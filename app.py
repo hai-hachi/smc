@@ -9,6 +9,7 @@ from dataclasses import asdict
 import io
 import json
 import math
+import html
 
 import numpy as np
 import pandas as pd
@@ -16,10 +17,9 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from smc_lab.study import (
-    CONTROLLERS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
+    CONTROLLERS, CONTROLLER_LABELS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
     WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
     make_path, start_pose, simulate, evaluate, cumulative_rmse,
-    common_duration_rmse,
 )
 
 st.set_page_config(page_title="SMC · 25-case Controller Study", page_icon="📐", layout="wide")
@@ -36,20 +36,23 @@ PALETTE = {
 }
 NAMES={"point":"Point", "straight":"Straight", "square":"Square",
        "circle":"Circle", "sine":"Sine"}
+DISPLAY_TO_CODE = {v:k for k,v in CONTROLLER_LABELS.items()}
+def nice(code:str) -> str:
+    return CONTROLLER_LABELS.get(code,code)
 
 
 # ---- Session state and stable UI callbacks ----
 def _summary_cell_callback():
-    """Run before rerender so inspector selectboxes can adopt the selection."""
+    """Load a clicked summary cell in all four inspection tabs."""
     event=st.session_state.get("rmse_summary_selection",{})
     cells=event.get("selection",{}).get("cells",[])
     if not cells:return
     row,column=cells[0]
-    if column not in CONTROLLERS or not 0<=row<25:return
-    path=PATHS[row//5]
-    case=tuple(STARTS)[row%5]
-    st.session_state.inspect_experiment=f"{NAMES[path]} / {case}"
-    st.session_state.inspect_controller=column
+    code=DISPLAY_TO_CODE.get(column,column)
+    if code not in CONTROLLERS or not 0<=row<25:return
+    st.session_state.inspect_path_name=PATHS[row//5]
+    st.session_state.inspect_position=tuple(STARTS)[row%5]
+    st.session_state.inspect_controller=code
 
 if "study_runs" not in st.session_state:
     st.session_state.study_runs = {}
@@ -57,8 +60,10 @@ if "study_failures" not in st.session_state:
     st.session_state.study_failures = {}
 if "study_signature" not in st.session_state:
     st.session_state.study_signature = None
-if "inspect_experiment" not in st.session_state:
-    st.session_state.inspect_experiment = "Straight / a"
+if "inspect_path_name" not in st.session_state:
+    st.session_state.inspect_path_name = "straight"
+if "inspect_position" not in st.session_state:
+    st.session_state.inspect_position = "a"
 if "inspect_controller" not in st.session_state:
     st.session_state.inspect_controller = "II.2"
 for path in PATHS:
@@ -83,18 +88,25 @@ def selected_controllers():
 
 
 def sig_for(cfg:StudyConfig):
-    # Changing scoring tolerances must not invalidate previously computed dynamics.
-    d=asdict(cfg)
-    d.pop("pos_tolerance");d.pop("heading_tolerance_deg")
-    return json.dumps(d,sort_keys=True)
+    # Stop tolerances now affect dynamics, so invalidate saved runs on changes.
+    return json.dumps(asdict(cfg),sort_keys=True)
 
 
-def panel_plot(fig:go.Figure,height:int=460,equal:bool=False):
+def panel_plot(fig:go.Figure,height:int=460,equal:bool=False,key:str|None=None):
+    """Gridded Plotly chart with persistent client zoom across slider reruns."""
     fig.update_layout(height=height,margin=dict(l=12,r=10,t=28,b=28),
-                      legend=dict(orientation="h",y=-0.24),hovermode="closest")
+                      legend=dict(orientation="h",y=-0.24),
+                      hovermode="closest",uirevision=key or "smc-shared")
+    fig.update_xaxes(showgrid=True,gridcolor="rgba(110,125,145,0.23)",
+                     zeroline=True,zerolinecolor="rgba(120,135,155,0.5)")
+    fig.update_yaxes(showgrid=True,gridcolor="rgba(110,125,145,0.23)",
+                     zeroline=True,zerolinecolor="rgba(120,135,155,0.5)")
     if equal:
         fig.update_yaxes(scaleanchor="x",scaleratio=1)
-    st.plotly_chart(fig,use_container_width=True)
+    if key is not None:
+        st.plotly_chart(fig,use_container_width=True,key=key)
+    else:
+        st.plotly_chart(fig,use_container_width=True)
 
 
 def sample_line(x,y,name,color,dash=None):
@@ -123,7 +135,9 @@ with st.sidebar:
     with st.expander("Success criteria", expanded=True):
         pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01)
         yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.)
-        st.caption("Closed paths must also complete at least 98.5% of one lap.")
+        st.caption("At the final pose, stop the robot immediately (v=ω=0). "
+                   "Closed paths also require 98.5% of a lap. "
+                   "Changing tolerances requires resimulation.")
     with st.expander("SMC surface coefficients",expanded=False):
         cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05)
         cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05)
@@ -138,10 +152,14 @@ with st.sidebar:
         kth=st.number_input("k_theta",min_value=0.1,max_value=12.,value=1.8,step=0.1)
         ks=st.number_input("k_s",min_value=0.1,max_value=12.,value=2.0,step=0.1)
         guard=st.number_input("Singularity guard |denominator|",0.0001,0.1,0.01,0.001,format="%.4f")
-    st.caption(f"Motor envelope: {WHEEL_MAX_RPM:.0f} RPM, {WHEEL_MAX_MPS:.3f} m/s per wheel, "
-               f"{WHEEL_ACCEL_MAX:.3f} m/s² wheel acceleration, {WHEEL_BASE_M:.3f} m track.")
+    limit_physical=st.checkbox("Enable physical velocity and acceleration limits",
+                               value=False,key="limit_physical",
+                               help="Default off: unconstrained differential-drive velocities; singularity checks still apply.")
+    st.caption(f"Motor ratings: {WHEEL_MAX_RPM:.0f} RPM; {WHEEL_MAX_MPS:.3f} m/s per wheel; "
+               f"{WHEEL_ACCEL_MAX:.3f} m/s²; wheelbase {WHEEL_BASE_M:.3f} m.")
 
 cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
+                limit_physical=limit_physical,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
                 k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
@@ -156,7 +174,7 @@ if st.session_state.study_signature != signature:
     if st.session_state.study_signature is not None:
         st.session_state.study_runs={}
         st.session_state.study_failures={}
-        st.info("Simulation parameters changed. Prior run results were cleared; tolerance changes do not clear results.")
+        st.info("Simulation settings or stopping tolerances changed; rerun cases for valid results.")
     st.session_state.study_signature=signature
 runs:dict[tuple[str,str,str],Run]=st.session_state.study_runs
 failures:dict[tuple[str,str,str],str]=st.session_state.study_failures
@@ -167,21 +185,23 @@ completed=len(runs)
 st.caption(f"Saved results in this session: **{completed}/150** controller runs. "
            f"Current selection: {len(selected)} experiments × {len(active_controllers)} controllers.")
 
-# Inspector selection is available throughout all six tabs.
-exp_labels=[f"{NAMES[p]} / {c}" for p in PATHS for c in STARTS]
+# Inspector: split the old combined choice into path and starting-position menus.
 with st.container():
-    cols=st.columns([3,2,4])
+    cols=st.columns([2.1,1.8,2.6,4])
     with cols[0]:
-        selected_exp=st.selectbox("Inspect experiment",exp_labels,key="inspect_experiment")
+        inspect_path=st.selectbox("Inspect path",PATHS,
+             format_func=lambda p:NAMES[p],key="inspect_path_name")
     with cols[1]:
-        inspect_controller=st.selectbox("Inspect controller",CONTROLLERS,key="inspect_controller")
-    pp_label,cc=selected_exp.split(" / ")
-    inspect_path=next(k for k,v in NAMES.items() if v==pp_label)
+        cc=st.selectbox("Inspect starting position",tuple(STARTS),
+             format_func=lambda c:f"{c} · {START_LABELS[c]}",key="inspect_position")
+    with cols[2]:
+        inspect_controller=st.selectbox("Inspect controller",CONTROLLERS,
+             format_func=nice,key="inspect_controller")
     inspect_key=(inspect_path,cc,inspect_controller)
     inspecting=runs.get(inspect_key)
-    with cols[2]:
+    with cols[3]:
         if inspecting is None:
-            st.caption("Run this experiment in Tab 1 to enable synchronized history inspection.")
+            st.caption("Run this case from Tab 1 to enable linked history inspection.")
             inspect_t=0.0
         else:
             max_t=float(inspecting.history["t"][-1]);step=float(cfg.log_dt)
@@ -189,8 +209,8 @@ with st.container():
             prior=float(st.session_state.get("inspect_time",0.))
             if prior>upper:st.session_state.inspect_time=upper
             inspect_t=st.slider("Linked robot / carrot history time (s)",0.,upper,
-                                min(5.,upper) if "inspect_time" not in st.session_state else st.session_state.inspect_time,
-                                step,key="inspect_time")
+                 min(5.,upper) if "inspect_time" not in st.session_state
+                 else st.session_state.inspect_time,step,key="inspect_time")
 
 # Always keep tab names and order stable.
 tab_setup,tab_carrot,tab_trajectory,tab_control,tab_rmse,tab_summary=st.tabs([
