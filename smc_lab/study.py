@@ -598,8 +598,3 @@ def cumulative_rmse(run:Run) -> tuple[np.ndarray,np.ndarray]:
     rmse[0]=float(run.fine["goal_distance"][0]) if run.path=="point" else float(run.history["cross_track"][0])
     return t,rmse
 
-
-def common_duration_rmse(run:Run,t_end:float) -> float:
-    last=min(len(run.fine["integral_e2"])-1,int(t_end/run.config.dt))
-    if last<=0:return math.nan
-    return math.sqrt(float(run.fine["integral_e2"][last])/(last*run.config.dt))
