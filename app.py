@@ -20,8 +20,20 @@ st.caption('4 SMC laws × 4 start conditions × 4 paths · Python kinematic simu
 
 with st.sidebar:
     st.header('Experiment setup')
-    st.caption('Reference: PP circle intersection (only mode)')
+    mode_labels = {
+        'Legacy circle (continuous)': 'legacy',
+        'Nav2 Jazzy (sampled + circle interpolation)': 'nav2_jazzy',
+        'Nav2 Rolling (sampled + along-path interpolation)': 'nav2_rolling',
+        'Raw waypoint (no interpolation; diagnostic)': 'sampled_waypoint',
+    }
+    mode_label = st.selectbox('Carrot selection', list(mode_labels))
+    carrot_mode = mode_labels[mode_label]
+    st.caption('Nav2-like carrot geometry, not the entire RPP controller.')
     path=st.selectbox('Path',PATHS,index=3)
+    path_resolution=st.select_slider('Discrete path resolution (m)',
+        options=[0.02,0.04,0.05,0.1,0.2,0.3,0.5,1.0],value=0.04,
+        help='Approximate distance between planner poses, not the controller dt.')
+    show_waypoints=st.checkbox('Show discrete path points',value=True)
     case=st.selectbox('Starting pose',tuple(CASES)+('Custom',),index=1)
     default=CASES.get(case,(0.,0.,0.))
     dx=st.number_input('Longitudinal offset dx (m)',value=float(default[0]),step=0.25)
@@ -30,7 +42,14 @@ with st.sidebar:
     st.subheader('Reference and dynamics')
     speed=st.slider('Nominal reference speed (m/s)',0.0,1.0,0.40,0.01)
     lookahead=st.slider('Lookahead L (m)',0.0,3.0,0.60,0.05,
-        help='Euclidean radius of the robot-centered circle used to select the forward path intersection.')
+        help='Radial circle lookahead in Jazzy; along-path lookahead in Rolling.')
+    with st.expander('Nav2 path lookahead settings', expanded=False):
+        velocity_scaled=st.checkbox('Velocity-scaled lookahead',False,disabled=(carrot_mode=='legacy'))
+        lookahead_time=st.slider('Lookahead time (s)',0.1,5.0,1.5,0.1)
+        min_lookahead=st.slider('Min adaptive lookahead (m)',0.,3.,0.3,0.05)
+        max_lookahead=st.slider('Max adaptive lookahead (m)',0.,5.,0.9,0.05)
+        search_dist=st.slider('Max nearest-pose search (path m)',0.5,30.,10.,0.5)
+        local_extent=st.slider('Approx. local path extent (m)',1.,25.,10.,0.5)
     curvature_window=st.slider('3-point curvature half-window (m)',0.05,0.80,0.14,0.01,
         help='Samples the path at carrot arc lengths s-h, s, s+h to calculate a signed circumcircle curvature. Smaller h is more local but more sensitive to sampled geometry.')
     duration=st.slider('Duration (s)',5.,90.,30.,1.)
@@ -80,7 +99,12 @@ with st.sidebar:
         warmup=st.slider('RMSE warmup (s)',0.,15.,3.,0.5)
 
 cfg=Config(path=path,dx0=dx,dy0=dy,dtheta_deg=dth,
-    duration=duration,dt=dt,v_ref=speed,lookahead=lookahead,curvature_window=curvature_window,replan_time=(replan_time if replan_enabled else 0.),
+    duration=duration,dt=dt,v_ref=speed,lookahead=lookahead,
+    path_resolution=path_resolution,carrot_mode=carrot_mode,
+    velocity_scaled_lookahead=velocity_scaled,lookahead_time=lookahead_time,
+    min_lookahead_dist=min_lookahead,max_lookahead_dist=max_lookahead,
+    nav2_max_search_dist=search_dist,nav2_local_extent=local_extent,
+    curvature_window=curvature_window,replan_time=(replan_time if replan_enabled else 0.),
     replan_offset=replan_offset,length=length,
     circle_radius=rad,zigzag_angle_deg=zz_ang,zigzag_leg=zz_leg,zigzag_turns=zz_turns,smooth_radius_min=smooth_min,smooth_radius_max=smooth_max,
     smooth_period=smooth_period,lambda_y=ly,lambda_x=lx,k_s=ks,k_x=kx,k_rho=krho,
@@ -98,7 +122,7 @@ st.info('The **truncated** laws deliberately omit omegaR and the full-law nonlin
     '**Boundary-layer switching is ' + ('ON' if cfg.use_saturation else 'OFF') + '**: '
     'angular switching = eta * sat(s / phi); full laws also regulate ex with eta_x * sat(ex / phi_x). '
     'Physical speed/acceleration clamps remain separate.')
-st.warning('The PP-circle target depends on the robot. Nominal vR and omegaR are feedforward, not the carrot\'s actual velocities. At sharp zigzag corners, the three-point window estimates a finite effective curvature even though exact curvature is undefined.')
+st.warning('The selected carrot is robot-dependent. The SMC still uses nominal vR and omegaR from path curvature, not RPP carrot curvature. Nav2-style pruning is approximate: no costmap/TF, collision checking, reverse cusps, or RPP speed regulation.')
 
 
 chosen=st.multiselect('Controllers to compare',CONTROLLERS,default=list(CONTROLLERS))
@@ -109,8 +133,12 @@ runs=[simulate(cfg,name,path_obj) for name in chosen]
 
 st.markdown('### Robot trajectory and reference')
 fig=go.Figure()
-fig.add_trace(go.Scatter(x=path_obj.x,y=path_obj.y,mode='lines',
-    line=dict(color='#8b93a8',width=4,dash='dot'),name='Initial path'))
+fig.add_trace(go.Scatter(x=path_obj.x,y=path_obj.y,
+    mode='lines+markers' if show_waypoints else 'lines',
+    line=dict(color='#8b93a8',width=3,dash='dot'),marker=dict(size=5),
+    customdata=np.column_stack((np.arange(len(path_obj.s)),path_obj.s)),
+    hovertemplate='Pose #%{customdata[0]:.0f} / s=%{customdata[1]:.3f} m<extra></extra>',
+    name='Discrete path points'))
 replanned_path=make_replanned_path(path_obj,cfg.replan_offset) if cfg.replan_time>0 else None
 if replanned_path is not None:
     fig.add_trace(go.Scatter(x=replanned_path.x,y=replanned_path.y,mode='lines',
@@ -128,8 +156,12 @@ for run in runs:
 fig.update_layout(height=480,margin=dict(l=10,r=10,b=15,t=15),xaxis_title='X (m)',yaxis_title='Y (m)',
     legend=dict(orientation='h',y=-0.2),yaxis_scaleanchor='x',hovermode='closest')
 st.plotly_chart(fig,use_container_width=True)
+ds_actual=np.hypot(np.diff(path_obj.x),np.diff(path_obj.y))
+st.caption(f'Path has {len(path_obj.s)} sampled poses. Requested spacing: {path_resolution:.3f} m; '
+           f'median actual chord: {np.median(ds_actual):.3f} m; '
+           f'min/max: {ds_actual.min():.3f}/{ds_actual.max():.3f} m. Mode: {mode_label}.')
 
-with st.expander('Inspect the PP lookahead circle and sampled curvature', expanded=True):
+with st.expander('Inspect discrete poses, carrot and interpolated segment', expanded=True):
     names_available = [r.controller for r in runs if len(r.history['t'])]
     if names_available:
         selected = st.selectbox('Controller to inspect', names_available, key='pp_inspect_controller')
