@@ -1,6 +1,6 @@
 # SMC Differential Drive Lab (Python)
 
-An interactive kinematic simulation to compare **4 SMC versions × 4 initial cases × 4 paths**, with a single PP circle-intersection reference and an optional dynamic path-update experiment.
+An interactive kinematic simulation to compare **4 SMC versions × 4 initial cases × 4 paths**, with sampled path poses, selectable Nav2-inspired carrot selection, tunable path resolution, and optional path-update experiments.
 
 ## Quick start
 
@@ -64,49 +64,92 @@ These relationships do **not** guarantee global stability or exact tracking of a
 robot-dependent PP carrot. The denominator singularity `D=0` and actuator saturation
 remain possible. The single-surface law's zero dynamics must still be checked.
 
-## PP circle-intersection reference: proposal and implementation
+## Sampled Nav2 RPP carrot geometry and path resolution
 
-This is the only reference mode in the lab. It is an **experimental, PP-inspired geometry-based feedforward method** for a path that may be updated while the robot drives. It is not an exact time-parameterized reference trajectory.
+The Python simulation accepts a discrete list of path poses, just as Nav2
+RPP receives a `nav_msgs/Path` from a planner. The path density is **not**
+a universal setting within RPP: a planner and its postprocessing determine
+the pose spacing. In this lab, use the sidebar's **Discrete path resolution**
+to set the approximate spacing `path_resolution` (default 0.04 m).
+The maximum gap is approximately this value; the actual chords depend on
+path geometry and rounding. The separate `dt` controls the simulation
+update interval and does not change the planner pose spacing.
 
-At each control step:
+**Display discrete path points** draws all sampled planner poses on the
+trajectory plot. The pause-frame inspector highlights the *two input
+poses* used to bracket the target and displays the prune index and
+interpolation fraction.
 
-1. Find the closest projection `s_near` onto the current path.
-2. Intersect the current forward path polyline with the **Euclidean circle centered at the robot**, radius `lookahead`. Select the first valid intersection after `s_near` (including crossing the closed-loop seam). This matches the defining radial geometry of Pure Pursuit, although the exact pruning/fallback rules are not claimed to reproduce every Nav2 RPP implementation detail.
-3. If there is **no intersection**, record an explicit fallback: path endpoint if the open-path endpoint is inside the circle; closest point otherwise; a forward quarter-loop fallback when a closed loop is entirely inside the circle. Fallback targets are not necessarily a distance `lookahead` from the robot.
-4. Around the carrot at arc length `s_R`, sample the **three positions** `A=P(s_R-h)`, `B=P(s_R)`, `C=P(s_R+h)` (use a forward/backward window near open-path endpoints), where `h = curvature_window`.
-5. Estimate the tangent direction from `C-A` and signed curvature from the three-point circumcircle:
+Carrot modes:
+- **Legacy**: continuous forward polyline / circle intersection after
+  projecting the robot onto the path. Kept as the original lab baseline.
+- **Nav2 Jazzy**: after approximate closest-pose pruning, take the first
+  discrete transformed pose whose radial distance from the robot is at
+  least the lookahead radius. If this is not the first pose, interpolate
+  between it and the previous path pose at the circle boundary. If no
+  pose reaches the radius, use the last pose.
+- **Nav2 Rolling**: accumulate distances between consecutive discrete
+  poses from the start of the approximately pruned path; linearly
+  interpolate within the segment where accumulated distance reaches
+  the lookahead length. The carrot's *radial* distance generally differs
+  from this along-path length.
+- **Raw waypoint**: diagnostic mode, **not an official Nav2 algorithm**.
+  Snap to the first sampled pose outside the lookahead circle rather than
+  interpolating. This exaggerates resolution-induced jumps and provides
+  a clear contrast with the Nav2 modes.
 
-   ```text
-   kappa_R = 2 * cross2d(B-A, C-A) / (|B-A| * |C-B| * |C-A|)
-   ```
+The default fixed lookahead is 0.60 m. The optional velocity-scaled
+lookahead is based on the previously applied simulated linear speed:
+`L = clamp(abs(v) * lookahead_time, min_lookahead_dist, max_lookahead_dist)`.
+The closest-pose search window and local path extent are *approximations*
+of Nav2 PathHandler and costmap clipping, not an exact ROS 2 pipeline.
+The simulation does not implement Nav2's reverse cusp handling, collision
+checking, regulated speed reduction, rotate-to-heading, or TF transforms.
 
-   If the three samples are collinear, curvature is zero. A window averages sharp changes and reduces noise but can blur tight turns. **Two positions alone do not determine curvature**; two reliable path tangent headings at separated arc lengths would be an alternative method.
-6. Assign `vR_nom = v_ref` (default **0.40 m/s**, with optional slowdown near the end of open paths). Assign `omegaR_nom = vR_nom * kappa_R`.
-7. Feed `xR, yR, thetaR, vR_nom, omegaR_nom` into all four controllers; truncated controllers deliberately ignore the supplied omega feedforward.
+### Curvature: distinguish two separate calculations
 
-The UI includes a pause-frame inspector that shows the robot-centered circle, current carrot, projection point, and curvature, with explicit fallback status. The Reference / geometry tab plots **nominal vs finite-difference actual carrot rates**, including lateral carrot motion. The metrics include no-intersection fallback percentage.
+The existing SMC controllers continue to use the **path tangent and
+three-point path curvature** at the carrot:
 
-**Critical mathematical limitation:** a robot-dependent carrot does **not** generally obey `dot xR = vR_nom cos(thetaR)`, `dot yR = vR_nom sin(thetaR)`, `dot thetaR = omegaR_nom`. The true geometric carrot motion can have different longitudinal speed, lateral velocity, or jumps (especially on path replans and projection changes). Thus the full SMC's ideal reaching law and its zero-error conclusions do not directly follow from using this nominal feedforward. Nonzero robot-to-carrot distance is expected with positive lookahead. This mode is intended as a **practical controller experiment**, not a new stability proof.
+`vR = nominal_speed`, `omegaR = vR * kappa_path`.
 
-### Dynamic replanning demonstration
+For comparison the reference inspector additionally reports pure-pursuit
+steering curvature from the carrot in the robot frame:
 
-Enable **Replace path during the run** in the UI. At a selected time, the synthetic path changes to a smooth lateral detour that keeps the same start and goal points. Every controller then projects onto the **new** path and recomputes its circle intersection and curvature immediately. The plots show both path versions, along with changes/jumps in carrot position and actual rates. This is a deterministic proxy for dynamic replanning, **not** a real collision-aware Nav2 planner or ROS subscription.
+`kappa_PP = 2*y_carrot_robot / (x_carrot_robot**2 + y_carrot_robot**2)`.
 
-In an eventual ROS/Nav2 implementation, process the newest `nav_msgs/Path` on each update, keep track of the robot's progress branch to avoid projection jumping between nearby loops, and handle stop/rotate-in-place motion separately. No use of message timestamps as an arrival-time schedule is intended here. Curvature/speed references must also respect wheel-speed, angular-velocity, acceleration, and braking constraints before physical deployment.
+This is a diagnostic, **not** the SMC controller's angular velocity
+command. Sampling and interpolation can change both the carrot position
+and the nominal path-curvature estimate near bends and sharp corners.
 
-## Reference model: PP circle intersection only
+**Critical model limitation**: the moving, robot-dependent carrot does
+not generally satisfy the ideal feasible-reference equations
+`dot(xR)=vR*cos(thetaR)`, `dot(yR)=vR*sin(thetaR)`,
+`dot(thetaR)=omegaR` used in the SMC Lyapunov derivations. The
+simulation's nominal feedforward does not equal the physical carrot
+derivatives. Consequently, even an exact reaching-law calculation for
+the ideal reference does not directly prove convergence to this carrot.
 
-Every SMC variant uses the forward **robot-centered lookahead circle** intersection on
-its current path, with three-point signed curvature near the carrot. The nominal
-feedforward is `vR = v_ref` (default 0.4 m/s, slowed near open endpoints) and
-`omegaR = vR * kappa_est`. All removed reference modes (time-based trajectory
-and closest-point + arc-length lookahead) are no longer selectable or
-supported by `Config`.
+### Dynamic path update
 
-**Model limitation:** the carrot is robot-dependent, so the feedforward is not
-the true carrot velocity and the ideal full-SMC convergence proofs do not
-apply without rederiving the path-relative dynamics. The truncated SMC variants
-still deliberately omit angular feedforward.
+The optional deterministic replan changes the synthetic path partway
+through the simulation. Each controller then selects its carrot from
+the newly sampled path, and Nav2-style pruning restarts on the new
+path. This is a reproducible stress test, **not** a collision-aware
+Nav2 planner or subscription.
+
+Official source used for selecting the carrot:
+
+- Nav2 Jazzy:
+  https://api.nav2.org/nav2-jazzy/html/regulated__pure__pursuit__controller_8cpp_source.html
+- Nav2 Rolling:
+  https://api.nav2.org/nav2-rolling/html/controller__utils_8cpp_source.html
+
+Run the geometry and full simulation tests:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## Initial conditions
 
