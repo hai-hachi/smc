@@ -1,0 +1,35 @@
+name: SMC study checks
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install lab dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile all Python sources
+        run: python -m compileall -q app.py smc_lab tests
+      - name: Run repository regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Streamlit app smoke test
+        run: |
+          python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+          at = AppTest.from_file("app.py").run(timeout=60)
+          if at.exception:
+              for exc in at.exception:
+                  print(exc.message)
+              raise SystemExit("Streamlit app smoke test failed")
+          assert len(at.tabs) >= 6, "Expected six study tabs"
+          print("SMC Streamlit smoke test passed")
+          PY
