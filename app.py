@@ -181,10 +181,22 @@ with st.expander('Inspect discrete poses, carrot and interpolated segment', expa
         proj_x, proj_y = inspect_path.sample(float(h['path_s'][i]))[:2]
         a = np.linspace(0., 2 * np.pi, 200)
         demo = go.Figure()
-        demo.add_trace(go.Scatter(x=inspect_path.x,y=inspect_path.y,mode='lines',
-            line=dict(width=3,color='#87909f'),name='Planner path'))
-        demo.add_trace(go.Scatter(x=cx + lookahead * np.cos(a),
-            y=cy + lookahead * np.sin(a),mode='lines',
+        demo.add_trace(go.Scatter(x=inspect_path.x,y=inspect_path.y,
+            mode='lines+markers' if show_waypoints else 'lines',
+            line=dict(width=2,color='#87909f'),marker=dict(size=5,color='#768da6'),
+            customdata=np.arange(len(inspect_path.s)),
+            hovertemplate='Path pose #%{customdata}<extra></extra>',name='Discrete path'))
+        a_idx=int(h['carrot_segment_start'][i])
+        b_idx=int(h['carrot_segment_end'][i])
+        n_unique=len(inspect_path.s)-1 if inspect_path.closed else len(inspect_path.s)
+        ia,ib=a_idx%n_unique,b_idx%n_unique
+        demo.add_trace(go.Scatter(
+            x=[inspect_path.x[ia],inspect_path.x[ib]],
+            y=[inspect_path.y[ia],inspect_path.y[ib]],
+            mode='lines+markers',line=dict(width=5,color='#a855f7'),
+            marker=dict(size=12,color='#a855f7'),name='Bracketing path points'))
+        demo.add_trace(go.Scatter(x=cx + h['lookahead_effective'][i] * np.cos(a),
+            y=cy + h['lookahead_effective'][i] * np.sin(a),mode='lines',
             line=dict(color='#2563eb',width=2,dash='dash'),name='Lookahead circle'))
         demo.add_trace(go.Scatter(x=[cx,rx],y=[cy,ry],mode='lines',
             line=dict(color='#d97706',width=2),name='Carrot distance'))
@@ -199,11 +211,19 @@ with st.expander('Inspect discrete poses, carrot and interpolated segment', expa
         st.plotly_chart(demo,use_container_width=True)
         b1,b2,b3,b4 = st.columns(4)
         b1.metric('Robot–carrot distance',f"{h['carrot_radial_distance'][i]:.3f} m")
-        b2.metric('Circle radius',f'{lookahead:.3f} m')
-        b3.metric('Estimated curvature',f"{h['kappa_ref'][i]:+.3f} 1/m")
-        b4.metric('Nominal omegaR',f"{h['omegaR'][i]:+.3f} rad/s")
-        if bool(h['carrot_fallback'][i]):
-            st.info('No exact forward circle intersection at this timestep: the controller uses a fallback point.')
+        b2.metric('Effective lookahead',f"{h['lookahead_effective'][i]:.3f} m")
+        b3.metric('Path curvature',f"{h['kappa_ref'][i]:+.3f} 1/m")
+        b4.metric('PP carrot curvature',f"{h['kappa_pp'][i]:+.3f} 1/m")
+        st.caption(f"Pruned nearest pose: #{int(h['carrot_nearest_index'][i])}; "
+                   f"carrot segment: #{a_idx} to #{b_idx}; "
+                   f"interpolation fraction: {h['carrot_segment_fraction'][i]:.3f}; "
+                   f"nominal omegaR: {h['omegaR'][i]:+.3f} rad/s.")
+        if h['carrot_fallback'][i]:
+            st.info('The nearest first sampled pose or path endpoint was used.')
+        if carrot_mode=='nav2_rolling':
+            st.caption('Rolling measures lookahead along the path, not radially from the robot.')
+        if carrot_mode=='sampled_waypoint':
+            st.caption('Diagnostic: no interpolation, carrot must equal a sampled path pose.')
 rows=[{'Controller':r.controller,**r.metrics} for r in runs]
 results=pd.DataFrame(rows)
 st.markdown('### Performance comparison')
@@ -250,13 +270,14 @@ with tab_ref:
         'The full SMC formulas currently receive **nominal** vR and omegaR, NOT these measured target rates.')
     st.plotly_chart(lines(runs,
         ['vR','omegaR','actual_ref_longitudinal','actual_ref_omega','actual_ref_lateral',
-         'kappa_ref','carrot_radial_distance','reference_s'],
+         'kappa_ref','kappa_pp','lookahead_effective','carrot_radial_distance','reference_s'],
         ['Nominal reference vR','Nominal angular feedforward omegaR',
          'Measured carrot longitudinal speed','Measured carrot angular rate',
          'Measured carrot lateral speed (unicycle mismatch)',
-         'Curvature estimated/known at reference','Euclidean robot–carrot distance',
-         'Reference path arc position'],
-        ['m/s','rad/s','m/s','rad/s','m/s','1/m','m','m']),use_container_width=True)
+         'Three-point PATH curvature for SMC',
+         'RPP steering curvature from carrot','Lookahead setting',
+         'Euclidean robot-carrot distance','Reference path arc position'],
+        ['m/s','rad/s','m/s','rad/s','m/s','1/m','1/m','m','m','m']),use_container_width=True)
 
 
 with tab_phase:
@@ -372,7 +393,7 @@ with st.expander('Download full data and save/replay comparison'):
 
 st.divider()
 st.markdown('### Batch benchmark (4 paths × 4 starting poses × 4 controllers)')
-st.caption('64 simulations using PP-circle references. See failing / singular runs rather than filtering them out.')
+st.caption('64 simulations for the selected sampled path resolution and carrot mode. Singular runs are retained.')
 if st.button('Run all 64 cases',type='primary'):
     with st.spinner('Running benchmark...'):
         table=pd.DataFrame(batch(cfg))
