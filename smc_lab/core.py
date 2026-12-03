@@ -174,14 +174,14 @@ def make_path(c: Config, ds=None):
     if ds <= 0:
         raise ValueError('Path sampling resolution must be positive')
     if c.path == 'straight':
-        s=np.linspace(0,c.length,max(3,round(c.length/ds)+1))
+        s=np.linspace(0,c.length,max(3,math.ceil(c.length/ds)+1))
         return Path(s,s.copy(),np.zeros_like(s),np.zeros_like(s),np.zeros_like(s))
     if c.path == 'circle':
         r=c.circle_radius
         s=np.linspace(0,2*math.pi*r,max(12,math.ceil(2*math.pi*r/ds)+1))
         return Path(s,r*np.sin(s/r),r*(1-np.cos(s/r)),s/r,np.full_like(s,1/r),True)
     if c.path == 'smooth':
-        s=np.linspace(0,c.length,max(4,round(c.length/ds)+1))
+        s=np.linspace(0,c.length,max(4,math.ceil(c.length/ds)+1))
         low,high=1/c.smooth_radius_max,1/c.smooth_radius_min
         modulation=0.5+0.5*np.sin(2*math.pi*s/(0.63*c.smooth_period))
         k=np.sin(2*math.pi*s/c.smooth_period)*(low+(high-low)*modulation)
@@ -485,8 +485,16 @@ def simulate(c,method,p=None):
                                    effective_lookahead, nearest)
             sample_idx = int(np.searchsorted(active_path.s, nearest, side='left'))
             carrot_nearest = float(sample_idx)
-            carrot_start = carrot_end = float(np.searchsorted(active_path.s, carrot[0], side='left'))
-            carrot_fraction = 0.0
+            # The legacy circle intersection also lies on a sampled segment.
+            local_carrot_s = (carrot[0] % active_path.length
+                              if active_path.closed else carrot[0])
+            upper = min(len(active_path.s)-1, int(np.searchsorted(
+                active_path.s, local_carrot_s, side='right')))
+            lower = max(0, upper-1)
+            carrot_start, carrot_end = float(lower), float(upper)
+            segment_ds = float(active_path.s[upper]-active_path.s[lower])
+            carrot_fraction = (float((local_carrot_s-active_path.s[lower])/segment_ds)
+                               if segment_ds > 1e-12 else 0.0)
             carrot_status_code = 0.0 if carrot[1] == 'intersection' else 2.0
         else:
             target = nav2_lookahead_point(
