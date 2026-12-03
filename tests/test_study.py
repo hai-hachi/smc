@@ -7,7 +7,7 @@ from smc_lab.study import (
     PATHS, STARTS, CONTROLLERS, SURFACES, StudyConfig, _CommandMemory,
     _carrot_index, _reference, _rk4_step, WHEEL_ACCEL_MAX, WHEEL_BASE_M,
     WHEEL_MAX_MPS, SingularController, controller_command, cumulative_rmse,
-    evaluate, common_duration_rmse, make_path, simulate, start_pose, wrap,
+    evaluate, make_path, simulate, start_pose, wrap,
 )
 
 
@@ -138,7 +138,8 @@ class SimulationEvaluationTests(unittest.TestCase):
         for name in CONTROLLERS:
             with self.subTest(name=name):
                 r=simulate("straight","a",name,cfg)
-                self.assertEqual(len(r.fine["goal_distance"]),501)
+                self.assertGreater(len(r.fine["goal_distance"]),1)
+                self.assertLessEqual(len(r.fine["goal_distance"]),501)
                 self.assertAlmostEqual(r.history["t"][1]-r.history["t"][0],.02)
                 self.assertTrue(np.all(np.isfinite(r.fine["integral_e2"])))
                 self.assertTrue(np.all(np.diff(r.fine["integral_e2"])>=-1e-9))
@@ -149,7 +150,9 @@ class SimulationEvaluationTests(unittest.TestCase):
         m=evaluate(r)
         self.assertTrue(m["success"])
         self.assertLess(m["success_s"],25.)
-        self.assertAlmostEqual(m["rmse_m"],common_duration_rmse(r,m["success_s"]),delta=1e-5)
+        self.assertAlmostEqual(m["rmse_m"]**2*m["settling_s"],
+                               m["ise_m2s"],delta=5e-5)
+        self.assertAlmostEqual(r.stop_time,m["settling_s"],delta=r.config.dt)
         self.assertLessEqual(m["final_goal_error_m"],r.config.pos_tolerance+1e-5)
 
     def test_tolerance_reevaluation_does_not_mutate_simulation(self):
@@ -181,6 +184,45 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(r.fine["goal_distance"][0],1.0,places=6)
         _,rmse=cumulative_rmse(r)
         self.assertAlmostEqual(rmse[0],1.0,places=6)
+
+    def test_physical_velocity_acceleration_toggle_is_off_by_default(self):
+        self.assertFalse(StudyConfig().limit_physical)
+        with self.assertRaises(ValueError):
+            StudyConfig(limit_physical="no").validate()
+        free=_rk4_step((0.,0.,0.,0.,0.),100.,100.,.01,False)
+        limited=_rk4_step((0.,0.,0.,0.,0.),100.,100.,.01,True)
+        self.assertGreater(free[3],WHEEL_MAX_MPS)
+        self.assertLessEqual(limited[3],WHEEL_MAX_MPS+1e-12)
+
+    def test_unlimited_and_limited_wheel_envelope_in_sim(self):
+        cfg=StudyConfig(duration=.3)
+        free=simulate("straight","b","II.2",cfg)
+        limited=simulate("straight","b","II.2",
+                         StudyConfig(duration=.3,limit_physical=True))
+        self.assertTrue(np.all(free.history["limited"]==0))
+        self.assertLessEqual(float(np.max(abs(limited.history["wheel_l"]))),
+                             WHEEL_MAX_MPS+1e-7)
+        self.assertLessEqual(float(np.max(abs(limited.history["wheel_r"]))),
+                             WHEEL_MAX_MPS+1e-7)
+
+    def test_terminal_stop_sets_requested_and_actual_velocities_to_zero(self):
+        cfg=StudyConfig(duration=25.,limit_physical=False)
+        run=simulate("straight","a","II.2",cfg)
+        m=evaluate(run)
+        self.assertTrue(m["success"])
+        self.assertTrue(math.isfinite(run.stop_time))
+        for key in ("v","omega","v_cmd","omega_cmd","wheel_l","wheel_r"):
+            self.assertAlmostEqual(float(run.history[key][-1]),0.,places=8,key)
+        self.assertAlmostEqual(run.stop_time,float(run.history["t"][-1]),places=8)
+        self.assertAlmostEqual(m["ise_m2s"],m["settling_s"]*m["rmse_m"]**2,
+                               delta=5e-5)
+
+    def test_stop_rule_requires_heading_and_one_lap(self):
+        cfg=StudyConfig(duration=.15,pos_tolerance=100.,
+                        heading_tolerance_deg=180.)
+        run=simulate("square","a","II.2",cfg)
+        self.assertTrue(math.isnan(run.stop_time))
+        self.assertFalse(evaluate(run)["success"])
 
     def test_no_endpoint_slowdown_in_reference(self):
         for path_type in ("straight","square","circle","sine"):
