@@ -3,7 +3,7 @@
 \usepackage{amsmath,amssymb,mathtools,booktabs,array,longtable,pdflscape}
 \usepackage[T1]{fontenc}
 \usepackage[hidelinks,bookmarksopen=true,bookmarksnumbered=true]{hyperref}
-\usepackage{microtype}
+\usepackage[expansion=false]{microtype}
 \allowdisplaybreaks[2]
 \setcounter{tocdepth}{2}
 \setcounter{secnumdepth}{3}
@@ -142,7 +142,7 @@ $\ssv=0$. Two independent surfaces in the three-error kinematic model
 leave at least one internal error coordinate. With derivative-containing
 surfaces and dynamic extension, even more augmented states may remain.
 
-\subsection{Why $s=\dot e+ce$ is selected}
+\subsection[Why first-order derivative surfaces are selected]{Why $s=\dot e+ce$ is selected}
 For $c>0$, once $s=\dot e+ce=0$ is attained, the error satisfies
 \begin{equation}
 \dot e+ce=0,\qquad E(p)=\frac{e(0)}{p+c},\qquad
@@ -395,7 +395,7 @@ $\dot e_y\to0$ without forcing $e_y\to0$.
 using only two adjustment knobs. Two gauges can reach zero while the
 third remains wrong.
 
-\subsection{Derivative $e_x$; coupled first-order $(e_y,e_\theta)$}
+\subsection[Derivative ex; coupled first-order ey and e theta]{Derivative $e_x$; coupled first-order $(e_y,e_\theta)$}
 \label{sec:I-x}
 This is the requested mixed pair, with $c_x>0$ and
 $\lambda>0$ (units of inverse length):
@@ -484,7 +484,7 @@ turning and sideways error. Because the remaining sideways motion
 also corrects itself while moving forward, the robot can approach
 the correct \emph{point}, not merely the sliding line.
 
-\subsection{Derivative $e_y$; coupled first-order $(e_x,e_\theta)$}
+\subsection[Derivative ey; coupled first-order ex and e theta]{Derivative $e_y$; coupled first-order $(e_x,e_\theta)$}
 \label{sec:I-y}
 Swap the derivative surface to $e_y$, and couple the remaining
 $x$ and heading errors. Choose $c_y>0$, $\lambda\ne0$:
@@ -544,7 +544,7 @@ both prescribed reaching laws. Thus the displayed inequality is
 length is $e_x$. At the destination that lever has zero length,
 so the supposed angular-acceleration adjustment cannot be made.
 
-\subsection{Derivative $e_\theta$; coupled first-order $(e_x,e_y)$}
+\subsection[Derivative e theta; coupled first-order ex and ey]{Derivative $e_\theta$; coupled first-order $(e_x,e_y)$}
 \label{sec:I-theta}
 Swap the derivative surface to heading and couple forward/lateral
 errors. Choose $c_\theta>0$ and dimensionless $\mu$:
@@ -606,7 +606,7 @@ directly determines velocity inputs $v$ and $\omega$ wherever the
 associated input matrix is nonsingular. No acceleration integration
 is introduced by these designs.
 
-\subsection{Three individual error surfaces $s_i=e_i$}
+\subsection[Three individual error surfaces]{Three individual error surfaces $s_i=e_i$}
 \label{sec:II-three}
 Take
 \begin{equation}
@@ -646,7 +646,7 @@ $\dot\ey=0$ for any $\ey$; a nonzero lateral offset persists.
 \paragraph{ELI5.} Two motors cannot independently cancel three
 arbitrary error rates; the sideways error has no guaranteed correction.
 
-\subsection{Surfaces $s_1=e_x$, $s_2=e_\theta+\lambda e_y$}
+\subsection[Surfaces s1 equals ex and s2 equals e theta plus lambda e y]{Surfaces $s_1=e_x$, $s_2=e_\theta+\lambda e_y$}
 \label{sec:II-x-theta-y}
 Select $\lambda>0$ and
 \begin{equation}
@@ -703,7 +703,7 @@ shrink, and the remaining sideways displacement is corrected by
 forward motion. Both movement \emph{toward} and motion \emph{on}
 the tape are stable near the desired path.
 
-\subsection{Surfaces $s_1=e_y$, $s_2=e_\theta+\lambda e_x$}
+\subsection[Surfaces s1 equals ey and s2 equals e theta plus lambda e x]{Surfaces $s_1=e_y$, $s_2=e_\theta+\lambda e_x$}
 \label{sec:II-y-theta-x}
 Choose $\lambda\ne0$:
 \begin{equation}
@@ -749,7 +749,7 @@ stability at the target.
 \paragraph{ELI5.} The steering rule divides by the distance to the
 target. Right at the target, the rule breaks.
 
-\subsection{Surfaces $s_1=e_\theta$, $s_2=e_y+\mu e_x$}
+\subsection[Surfaces s1 equals e theta and s2 equals ey plus mu e x]{Surfaces $s_1=e_\theta$, $s_2=e_y+\mu e_x$}
 \label{sec:II-theta-xy}
 Choose $\mu\ne0$ (dimensionless):
 \begin{equation}
@@ -815,7 +815,13 @@ the total time derivative of a direct velocity formula.
 \begingroup\scriptsize
 \setlength{\tabcolsep}{3pt}
 \renewcommand{\arraystretch}{1.42}
-\begin{longtable}{@{}p{0.11\linewidth}p{0.205\linewidth}p{0.165\linewidth}p{0.165\linewidth}p{0.185\linewidth}p{0.126\linewidth}@{}}
+\begin{longtable}{@{}
+>{\raggedright\arraybackslash}p{0.11\linewidth}
+>{\raggedright\arraybackslash}p{0.205\linewidth}
+>{\raggedright\arraybackslash}p{0.165\linewidth}
+>{\raggedright\arraybackslash}p{0.165\linewidth}
+>{\raggedright\arraybackslash}p{0.185\linewidth}
+>{\raggedright\arraybackslash}p{0.126\linewidth}@{}}
 \toprule
 \textbf{Design} & \textbf{Sliding surface(s)} &
 \textbf{$v$ command} & \textbf{$\omega$ command} &
