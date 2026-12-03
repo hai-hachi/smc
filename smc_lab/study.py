@@ -36,6 +36,15 @@ START_LABELS = {
     "e": "reverse heading",
 }
 CONTROLLERS = ("I.3", "I.4", "I.5", "II.2", "II.3", "II.4")
+CONTROLLER_LABELS = {
+    "I.3": "e_x-2nd order",
+    "I.4": "e_y-2nd order",
+    "I.5": "e_theta-2nd order",
+    "II.2": "e_x-1st order",
+    "II.3": "e_y-1st order",
+    "II.4": "e_theta-1st order",
+}
+
 SURFACES = {
     "I.3": (r"\dot e_x+c_xe_x", r"e_\theta+\lambda e_y"),
     "I.4": (r"\dot e_y+c_ye_y", r"e_\theta+\lambda e_x"),
