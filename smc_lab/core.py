@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import math
 import numpy as np
+from .nav2_carrot import MODES as CARROT_MODES, lookahead_distance, nav2_lookahead_point
 
 CONTROLLERS = (
     'Truncated: fixed speed',
@@ -47,6 +48,13 @@ class Config:
     dt: float = 0.05
     v_ref: float = 0.40
     lookahead: float = 0.60
+    carrot_mode: str = 'legacy'
+    velocity_scaled_lookahead: bool = False
+    lookahead_time: float = 1.5
+    min_lookahead_dist: float = 0.3
+    max_lookahead_dist: float = 0.9
+    nav2_max_search_dist: float = 10.0
+    nav2_local_extent: float = 10.0
     curvature_window: float = 0.14
     replan_time: float = 0.0  # 0 disables replanning demo
     replan_offset: float = 0.75  # metres, peak lateral path deformation
@@ -101,6 +109,12 @@ class Config:
             raise ValueError('Invalid replan configuration')
         if self.v_ref < 0 or self.lookahead < 0 or self.slowdown_dist < 0:
             raise ValueError('Negative reference or slowdown parameter')
+        if self.carrot_mode not in CARROT_MODES:
+            raise ValueError('Unknown carrot-selection mode')
+        if self.min_lookahead_dist < 0 or self.max_lookahead_dist < self.min_lookahead_dist:
+            raise ValueError('Invalid Nav2 lookahead bounds')
+        if self.lookahead_time <= 0 or self.nav2_max_search_dist <= 0 or self.nav2_local_extent <= 0:
+            raise ValueError('Nav2 lookahead and path search parameters must be positive')
         return self
 
 
@@ -323,7 +337,7 @@ def initial_pose(c,p):
 
 
 def reference(c, p, t, s_near, pose=None, carrot=None):
-    """PP-circle carrot with nominal speed and three-point curvature.
+    """Selected geometric carrot with nominal speed and three-point path curvature.
 
     The time argument is retained for compatibility with callers, but does
     NOT advance the reference. A pose or a precomputed carrot is required.
@@ -435,11 +449,13 @@ def simulate(c,method,p=None):
     alternate=make_replanned_path(p,c.replan_offset) if c.replan_time>0 else None
     active_path=p
     v_old=w_old=0.
+    nav2_progress_index=0
+    previous_path=active_path
     names=('t','x','y','theta','rx','ry','rtheta','vR','omegaR','ex','ey',
            'etheta','rho','s1','s2','denom','v','omega','desired_v','desired_omega',
            'path_s','path_error','path_heading_error','reference_s','limited',
            'kappa_ref','carrot_radial_distance','carrot_fallback','path_revision',
-           'switch_v_term','switch_omega_term')
+           'switch_v_term','switch_omega_term','lookahead_effective','kappa_pp','carrot_status_code')
     hist={name:[] for name in names}
     status='completed'
     previous_den=None
@@ -447,13 +463,39 @@ def simulate(c,method,p=None):
         t=i*c.dt
         if alternate is not None and t >= c.replan_time:
             active_path=alternate
+        if active_path is not previous_path:
+            nav2_progress_index=0  # Replan: start pruning the newly supplied path.
+            previous_path=active_path
         nearest,signed=active_path.project(float(pose[0]),float(pose[1]))
-        carrot = circle_carrot(active_path, float(pose[0]), float(pose[1]),
-                               c.lookahead, nearest)
-        ref = reference(c, active_path, t, nearest, pose=pose, carrot=carrot)
-        k_ref = sampled_curvature(active_path, ref[5], c.curvature_window)[1]
-        carrot_radial = math.hypot(ref[0] - pose[0], ref[1] - pose[1])
-        carrot_fallback = float(carrot[1] != 'intersection')
+        effective_lookahead=lookahead_distance(
+            c.lookahead,v_old,c.velocity_scaled_lookahead and c.carrot_mode != 'legacy',
+            c.lookahead_time,c.min_lookahead_dist,c.max_lookahead_dist)
+        if c.carrot_mode == 'legacy':
+            carrot=circle_carrot(active_path,float(pose[0]),float(pose[1]),
+                                 effective_lookahead,nearest)
+        else:
+            nav2_target=nav2_lookahead_point(
+                active_path,(float(pose[0]),float(pose[1]),float(pose[2])),
+                effective_lookahead,mode=c.carrot_mode,
+                last_index=nav2_progress_index,
+                max_search_distance=c.nav2_max_search_dist,
+                local_extent=c.nav2_local_extent)
+            nav2_progress_index=nav2_target.nearest_index
+            carrot=(nav2_target.s,nav2_target.status)
+        ref=reference(c,active_path,t,nearest,pose=pose,carrot=carrot)
+        k_ref=sampled_curvature(active_path,ref[5],c.curvature_window)[1]
+        dx_carrot=ref[0]-pose[0]
+        dy_carrot=ref[1]-pose[1]
+        cy_carrot=-math.sin(pose[2])*dx_carrot+math.cos(pose[2])*dy_carrot
+        carrot_dist2=dx_carrot*dx_carrot+dy_carrot*dy_carrot
+        kappa_pp=2*cy_carrot/carrot_dist2 if carrot_dist2 > 0.001 else 0.
+        carrot_radial=math.sqrt(carrot_dist2)
+        carrot_fallback=float(carrot[1] not in ('intersection','circle_intersection','arc_interpolation'))
+        carrot_status_code={
+            'intersection':0,'circle_intersection':0,'arc_interpolation':0,
+            'first_pose':1,'end_pose':2,
+            'end_fallback':2,'nearest_fallback':3,'loop_fallback':4,
+        }.get(carrot[1],5)
         e=errors(pose,ref)
         try:
             v_des,w_des,s1,s2,den=control(c,method,ref,e)
@@ -473,7 +515,7 @@ def simulate(c,method,p=None):
         values=(t,*pose,*ref[:3],ref[3],ref[4],e[0],e[1],e[2],e[3],s1,s2,den,
                 v,w,v_des,w_des,nearest,abs(signed),wrap(path_th-pose[2]),ref[5],float(limited),
                 k_ref,carrot_radial,carrot_fallback,float(alternate is not None and t>=c.replan_time),
-                switch_v_term,switch_omega_term)
+                switch_v_term,switch_omega_term,effective_lookahead,kappa_pp,carrot_status_code)
         if not all(math.isfinite(z) for z in values):
             status='Non-finite state or command';break
         for name,val in zip(names,values): hist[name].append(float(val))
@@ -525,7 +567,7 @@ def simulate(c,method,p=None):
         elapsed_s=float(h['t'][-1]),
         replanned=bool(np.any(h['path_revision']>0)),
         carrot_fallback_pct=float(np.mean(h['carrot_fallback'])*100),
-        carrot_radius_rmse_m=float(np.sqrt(np.mean((h['carrot_radial_distance']-c.lookahead)**2))))
+        carrot_radius_rmse_m=float(np.sqrt(np.mean((h['carrot_radial_distance']-h['lookahead_effective'])**2))))
     return Run(c,method,p,h,metrics,status)
 
 
