@@ -212,7 +212,7 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertTrue(m["success"])
         self.assertTrue(math.isfinite(run.stop_time))
         for key in ("v","omega","v_cmd","omega_cmd","wheel_l","wheel_r"):
-            self.assertAlmostEqual(float(run.history[key][-1]),0.,places=8,key)
+            self.assertAlmostEqual(float(run.history[key][-1]),0.,places=8,msg=key)
         self.assertAlmostEqual(run.stop_time,float(run.history["t"][-1]),places=8)
         self.assertAlmostEqual(m["ise_m2s"],m["settling_s"]*m["rmse_m"]**2,
                                delta=5e-5)
