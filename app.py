@@ -596,62 +596,82 @@ with tab_control:
 
 
 with tab_rmse:
-    st.subheader("RMSE, success tolerance, and convergence")
-    same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS if (inspect_path,cc,c) in runs]
+    st.subheader("Path accuracy, integrated error and settling time")
+    same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS
+               if (inspect_path,cc,c) in runs]
     if not same_case:
-        st.info("Run this experiment to compare error and cumulative RMSE curves.")
+        st.info("Run this experiment to compare goal convergence, ISE and cumulative RMSE.")
     else:
+        plot_key=f"{inspect_path}-{cc}"
         f=go.Figure()
         for rr in same_case:
             tt=np.asarray(rr.history["t"])
             gd=np.asarray(rr.history["goal_distance"])
-            f.add_trace(sample_line(tt,gd,rr.controller,PALETTE[rr.controller]))
+            f.add_trace(sample_line(tt,gd,nice(rr.controller),PALETTE[rr.controller]))
             met=evaluate(rr,pos_tol,yaw_tol)
             if met["success"]:
-                f.add_vline(x=met["success_s"],line=dict(color=PALETTE[rr.controller],dash="dot",width=1))
-        f.add_hline(y=pos_tol,line_dash="dash",line_color="#0D9488")
-        f.update_layout(xaxis_title="t (s)",yaxis_title="Distance to final pose (m)")
+                f.add_vline(x=met["settling_s"],
+                     line=dict(color=PALETTE[rr.controller],dash="dot",width=1))
+        f.add_hline(y=pos_tol,line_dash="dash",line_color="#0D9488",
+                    annotation_text="Final position tolerance")
         f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-        panel_plot(f)
+        f.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Distance to final pose (m)")
+        panel_plot(f,key=f"goal-error-{plot_key}")
         if inspect_path!="point":
             xtrack_tol=st.slider("Cross-track inspection zone (m)",0.01,0.6,0.10,0.01,
                                  key="track_inspection_tolerance")
             f=go.Figure()
             for rr in same_case:
-                f.add_trace(sample_line(rr.history["t"],rr.history["signed_cross_track"],
-                                        rr.controller,PALETTE[rr.controller]))
-            f.add_hrect(y0=-xtrack_tol,y1=xtrack_tol,fillcolor="#94A3B8",opacity=0.15,
-                        line_width=0,annotation_text="Cross-track zone")
+                f.add_trace(sample_line(rr.history["t"],
+                    rr.history["signed_cross_track"],nice(rr.controller),PALETTE[rr.controller]))
+            f.add_hrect(y0=-xtrack_tol,y1=xtrack_tol,
+                        fillcolor="#94A3B8",opacity=0.15,line_width=0,
+                        annotation_text="Cross-track inspection zone")
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
             f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-            f.update_layout(xaxis_title="t (s)",yaxis_title="Signed cross-track error (m)")
-            panel_plot(f)
+            f.update_layout(xaxis_title="Simulation time (s)",
+                            yaxis_title="Signed cross-track error (m)")
+            panel_plot(f,key=f"crosstrack-{plot_key}")
         f=go.Figure()
         for rr in same_case:
             t,rmse=cumulative_rmse(rr)
             every=max(1,round(cfg.log_dt/cfg.dt))
-            f.add_trace(sample_line(t[::every],rmse[::every],rr.controller,PALETTE[rr.controller]))
-            result=evaluate(rr,pos_tol,yaw_tol)
-            if result["success"]:
-                f.add_vline(x=result["success_s"],line_color=PALETTE[rr.controller],
+            f.add_trace(sample_line(t[::every],rmse[::every],
+                      nice(rr.controller),PALETTE[rr.controller]))
+            m=evaluate(rr,pos_tol,yaw_tol)
+            if m["success"]:
+                f.add_vline(x=m["settling_s"],line_color=PALETTE[rr.controller],
                             line_dash="dot",line_width=1)
         f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
-        f.update_layout(xaxis_title="t (s)",yaxis_title="Cumulative path RMSE (m)")
-        panel_plot(f)
-        outcomes=[(r,evaluate(r,pos_tol,yaw_tol)) for r in same_case]
-        common=min(float(m["evaluated_s"]) for _,m in outcomes if m["evaluated_s"]>0)
-        st.caption(f"Common comparison duration: {common:.3f} s, the shortest evaluated run interval. "
-                   "RMSE integrals are computed from all 1 ms physics samples.")
-        outcome_rows=[]
-        for rr,m in outcomes:
-            outcome_rows.append(dict(Controller=rr.controller,Status=m["status"],
-                **{"RMSE (m)":round(m["rmse_m"],4),
-                   "Common-duration RMSE (m)":round(common_duration_rmse(rr,common),4),
-                   "First success (s)":round(m["success_s"],3) if m["success"] else None,
-                   "Evaluated duration (s)":round(m["evaluated_s"],3)}))
-        st.dataframe(pd.DataFrame(outcome_rows),hide_index=True,use_container_width=True)
-        st.caption("Success for a closed path also requires one completed lap; goal radius alone is insufficient. "
-                   "A failed run's RMSE is truncated at failure or timeout and must not be ranked as a success.")
+        f.update_layout(title="Cumulative RMSE from start to time t",
+                        xaxis_title="Simulation time (s)",yaxis_title="Cumulative RMSE (m)")
+        panel_plot(f,key=f"cumulative-rmse-{plot_key}")
+        f=go.Figure()
+        for rr in same_case:
+            t=np.asarray(rr.history["t"])
+            f.add_trace(sample_line(t,rr.history["integral_e2"],
+                       nice(rr.controller),PALETTE[rr.controller]))
+        f.add_vline(x=inspect_t,line_dash="dot",line_color="#64748B")
+        f.update_layout(title="ISE: cumulative squared geometric error",
+                        xaxis_title="Simulation time (s)",
+                        yaxis_title="ISE (m²·s)")
+        panel_plot(f,key=f"cumulative-ISE-{plot_key}")
+        out=[]
+        for rr in same_case:
+            m=evaluate(rr,pos_tol,yaw_tol)
+            out.append({"Controller":nice(rr.controller),
+                 "Status":m["status"],
+                 "T_s (s)":round(m["settling_s"],3) if m["success"] else None,
+                 "RMSE (m)":round(m["rmse_m"],4),
+                 "ISE (m²·s)":round(m["ise_m2s"],4),
+                 "Measured through (s)":round(m["evaluated_s"],3),
+                 "Failure":m["failure"] if m["failure"] else
+                           ("—" if m["success"] else "Goal not reached")})
+        st.dataframe(pd.DataFrame(out),hide_index=True,use_container_width=True)
+        st.caption("T_s is the first successful terminal-pose entry, where the "
+                   "robot's v and omega are set to zero. Closed paths require a lap. "
+                   "For singular/timeouts the RMSE and ISE are partial measurements; "
+                   "T_s is undefined. ISE = integral(error² dt), computed at every 1 ms RK4 step.")
 
 
 with tab_summary:
