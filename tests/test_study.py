@@ -269,6 +269,57 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertLessEqual(float(np.max(abs(limited.history["wheel_r"]))),
                              WHEEL_MAX_MPS+1e-7)
 
+    def test_terminal_heading_command_and_validation(self):
+        from smc_lab.study import terminal_heading_command
+        self.assertFalse(StudyConfig().terminal_heading)
+        cfg=StudyConfig(terminal_heading=True,k_h=3.)
+        for initial in (-.5,.5):
+            v,w,s=terminal_heading_command(initial,0.,cfg)
+            self.assertEqual(v,0.)
+            self.assertAlmostEqual(s,-initial)
+            self.assertAlmostEqual(w,-3.*initial)
+        for kwargs in ({"terminal_heading":"yes"},{"k_h":0.},{"k_h":math.nan}):
+            with self.assertRaises(ValueError):
+                StudyConfig(**kwargs).validate()
+
+    def test_terminal_heading_point_b_regression(self):
+        from dataclasses import replace
+        cfg=StudyConfig(duration=15.,lam=5.,k_s=10.,k_x=1.2,
+                        reaching_saturation=True,eta1=.2,eta2=.2,
+                        phi1=.15,phi2=.15,limit_physical=True)
+        baseline=simulate("point","b","II.2",cfg)
+        self.assertFalse(evaluate(baseline)["success"])
+        self.assertFalse(np.any(baseline.history["terminal_active"]))
+        enabled=simulate("point","b","II.2",replace(cfg,terminal_heading=True))
+        self.assertTrue(evaluate(enabled)["success"],enabled.failure)
+        h=enabled.history
+        active=h["terminal_active"].astype(bool)
+        self.assertTrue(np.any(active))
+        np.testing.assert_allclose(h["v_cmd"][active],0.)
+        self.assertTrue(np.all(np.isnan(h["s1"][active])))
+        self.assertTrue(np.all(np.isnan(h["s2"][active])))
+        self.assertGreater(np.max(np.abs(h["omega_cmd"][active])),.1)
+        self.assertLessEqual(np.max(np.abs(h["wheel_l"])),WHEEL_MAX_MPS+1e-7)
+        self.assertLessEqual(np.max(np.abs(h["wheel_r"])),WHEEL_MAX_MPS+1e-7)
+        self.assertLessEqual(h["goal_distance"][-1],cfg.pos_tolerance)
+
+    def test_terminal_heading_shared_by_all_six_controllers(self):
+        cfg=StudyConfig(duration=3.,pos_tolerance=1.1,
+                        terminal_heading=True,limit_physical=False)
+        for name in CONTROLLERS:
+            with self.subTest(controller=name):
+                # Point/c begins inside radius with 15-degree heading error.
+                run=simulate("point","c",name,cfg)
+                self.assertTrue(evaluate(run)["success"],run.failure)
+                self.assertTrue(run.history["terminal_active"][0])
+                np.testing.assert_allclose(run.history["goal_distance"],1.,atol=1e-9)
+
+    def test_terminal_heading_respects_closed_lap(self):
+        cfg=StudyConfig(duration=.15,pos_tolerance=100.,terminal_heading=True)
+        run=simulate("circle","a","II.2",cfg)
+        self.assertFalse(np.any(run.history["terminal_active"]))
+        self.assertFalse(evaluate(run)["success"])
+
     def test_terminal_stop_sets_requested_and_actual_velocities_to_zero(self):
         cfg=StudyConfig(duration=25.,limit_physical=False)
         run=simulate("straight","a","II.2",cfg)

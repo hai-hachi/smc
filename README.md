@@ -19,6 +19,32 @@ python3 -m unittest discover -s tests -p 'test_study.py' -v
 
 The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibility with their existing tests, but the redesigned Streamlit application runs `smc_lab/study.py`. The optional Numba JIT accelerates the 1 ms simulation loops; the same physics equations work without it, albeit more slowly.
 
+## Optional terminal heading SMC
+
+Under **Terminal heading SMC**, enable the checkbox and set the independent
+gain k_h (default 3.0). Default OFF preserves the original six designs.
+Once the robot enters the final position radius (and completes the required
+lap for a closed path), the next control tick hard-switches to the stationary
+final pose and commands
+
+    s_h = wrap(theta_goal - theta)
+    v_cmd = 0
+    omega_cmd = k_h * s_h
+
+The original two sliding surfaces are not enforced while this mode is active.
+The existing wheel speed and acceleration limiter still applies when enabled;
+if disabled, the commands take effect immediately. If residual translation
+takes the robot outside the radius, the original controller resumes, with its
+integrated velocities initialized from actual chassis velocities. The existing
+pose-tolerance stop gate and immediate final stop are unchanged for baseline
+comparison; this is not a new braking or velocity-settling design.
+
+The trajectory inspector labels the active mode, velocity plots shade terminal
+intervals, and surface plots show s_h separately. Exported histories include
+terminal_active and s_h; old configuration JSON files default to OFF.
+This assists heading alignment only after position arrival, not convergence
+from cases where the original SMC cannot reach the position radius.
+
 ## Six tabs
 
 1. **Experiments** — A five-start-pose diagram above the 5 × 5 checkbox matrix; six renamed controller selections; surface/reaching gains; run selected cases or all 150 combinations.

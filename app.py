@@ -93,7 +93,8 @@ def selected_controllers():
 CONFIG_WIDGET_KEYS = {
     "duration":"cfg_duration","v_ref":"cfg_v_ref",
     "lookahead":"cfg_lookahead","pos_tolerance":"cfg_pos_tol",
-    "heading_tolerance_deg":"cfg_heading_tol","c_x":"cfg_cx",
+    "heading_tolerance_deg":"cfg_heading_tol","terminal_heading":"cfg_terminal_heading",
+    "k_h":"cfg_k_h","c_x":"cfg_cx",
     "c_y":"cfg_cy","c_theta":"cfg_cth","lam":"cfg_lam",
     "mu":"cfg_mu","k_d":"cfg_kd","k_a":"cfg_ka",
     "k_x":"cfg_kx","k_y":"cfg_ky","k_theta":"cfg_kth",
@@ -188,6 +189,12 @@ with st.sidebar:
         st.caption("At the final pose, stop the robot immediately (v=ω=0). "
                    "Closed paths also require 98.5% of a lap. "
                    "Changing tolerances requires resimulation.")
+    with st.expander("Terminal heading SMC",expanded=True):
+        terminal_heading=st.checkbox("Enable terminal heading SMC",value=False,key="cfg_terminal_heading",
+            help="Hard-switch to v=0 and omega=k_h*final heading error inside the final position radius. Closed paths must complete the required lap.")
+        k_h=st.number_input("Final heading gain k_h",min_value=0.1,max_value=12.,value=3.,step=0.1,key="cfg_k_h",disabled=not terminal_heading)
+        st.latex(r"s_h=\operatorname{wrap}(\theta_g-\theta),\quad v=0,\quad\omega=k_hs_h")
+        st.caption("Uses existing wheel limits; returns to approach if position tolerance is lost. Existing final stop gate is unchanged.")
     with st.expander("SMC surface coefficients",expanded=False):
         cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cx")
         cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cy")
@@ -236,6 +243,7 @@ cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
                 reaching_saturation=reaching_saturation,
                 eta1=eta1,eta2=eta2,phi1=phi1,phi2=phi2,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
+                terminal_heading=terminal_heading,k_h=k_h,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
                 k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
                 singular_guard=guard)
@@ -530,9 +538,8 @@ with tab_trajectory:
         b.metric("RMSE",f"{m['rmse_m']:.3f} m")
         c.metric("Settling time Ts",f"{m['settling_s']:.3f} s" if m["success"] else "Not reached")
         d.metric("ISE",f"{m['ise_m2s']:.3f} m²·s")
-        # Distinguish arrival at the final position from heading convergence.
-        # No rotate-in-place override is introduced: measured v and w reveal
-        # whether the original controller naturally performs this behavior.
+        # Distinguish final position arrival from heading convergence, and
+        # show the optional independent heading controller when active.
         hh=inspecting.history
         k=int(np.argmin(np.abs(hh["t"]-inspect_t)))
         xnow,ynow,theta_now=(float(hh[field][k]) for field in ("x","y","theta"))
@@ -549,6 +556,9 @@ with tab_trajectory:
         ec3.metric("Final e_theta",f"{math.degrees(etheta_goal):+.2f}°")
         ec4.metric("Current v",f"{float(hh['v'][k]):+.3f} m/s")
         ec5.metric("Current omega",f"{float(hh['omega'][k]):+.3f} rad/s")
+        terminal_now=bool(hh["terminal_active"][k])
+        if cfg.terminal_heading:
+            st.caption("Active mode: "+("Terminal heading SMC" if terminal_now else "Original SMC"))
         if pos_ready and not heading_ready:
             if k==len(hh["t"])-1 and inspecting.failure:
                 st.warning("Final position is within tolerance but heading was not "
@@ -556,6 +566,8 @@ with tab_trajectory:
             elif k==len(hh["t"])-1 and not m["success"]:
                 st.warning("Final position is within tolerance but heading remained "
                            "outside the threshold when this run timed out.")
+            elif terminal_now:
+                st.info("Terminal heading SMC active: v_cmd=0, omega_cmd=k_h times final heading error.")
             elif abs(float(hh["v"][k]))<0.02 and abs(float(hh["omega"][k]))>0.05:
                 st.info("Final position is within tolerance; heading is not. "
                         "Near-in-place rotation observed; controller remains active.")
@@ -584,9 +596,12 @@ with tab_control:
         idx=int(np.argmin(np.abs(h["t"]-inspect_t)))
         prefix=f"{inspect_path}-{cc}-{inspect_controller}"
         st.latex(r"s_1="+SURFACES[inspect_controller][0]+r",\qquad s_2="+SURFACES[inspect_controller][1])
-        st.caption(f"Reconstruction: {inspecting.command_type or 'direct velocity commands'}. "
+        st.caption(f"Final command type: {inspecting.command_type or 'direct velocity commands'}. "
                    "Physical wheel speed/acceleration limiting is "
                    + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
+        if cfg.terminal_heading:
+            st.latex(r"s_h=\operatorname{wrap}(\theta_g-\theta),\qquad \dot s_h=-k_hs_h,\qquad v_c=0,\quad\omega_c=k_hs_h")
+            st.caption("Original surfaces are not enforced during terminal mode; their histories are blank during that interval.")
         a,b,c,d=st.tabs(["Tracking errors","Velocity & acceleration","Sliding surfaces","Phase portraits"])
         with a:
             f=go.Figure()
@@ -607,6 +622,13 @@ with tab_control:
                 f.add_trace(sample_line(h["t"],h[key],label,color,
                             "dot" if key.endswith("_cmd") else None))
             f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+            if cfg.terminal_heading:
+                active=np.asarray(h["terminal_active"],dtype=bool)
+                starts=np.flatnonzero(active & ~np.r_[False,active[:-1]])
+                ends=np.flatnonzero(active & ~np.r_[active[1:],False])
+                for j,(lo,hi) in enumerate(zip(starts,ends)):
+                    f.add_vrect(x0=float(h["t"][lo]),x1=float(h["t"][min(hi+1,len(active)-1)]),
+                        fillcolor="#0D9488",opacity=.12,line_width=0,annotation_text="Terminal SMC" if j==0 else None)
             f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (mixed units)")
             panel_plot(f,key=f"velocity-{prefix}")
             f=go.Figure()
@@ -619,6 +641,8 @@ with tab_control:
             f=go.Figure()
             f.add_trace(sample_line(h["t"],h["s1"],"Sliding surface s1","#2563EB"))
             f.add_trace(sample_line(h["t"],h["s2"],"Sliding surface s2","#9333EA"))
+            if cfg.terminal_heading:
+                f.add_trace(sample_line(h["t"],h["s_h"],"Terminal heading surface s_h (rad)","#0D9488"))
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
             f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
             f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (mixed units)")
@@ -734,9 +758,12 @@ with tab_control:
             phase.add_trace(go.Scatter(
                 x=span,y=manifold_y,mode="lines",name="Exact manifold: s2 = 0",
                 line=dict(color="#16A34A",dash="dash",width=2.7)))
+            original=~np.asarray(h["terminal_active"],dtype=bool)
             phase.add_trace(go.Scatter(
-                x=xval,y=yval,mode="lines",name="Observed robot errors",
+                x=np.where(original,xval,np.nan),y=np.where(original,yval,np.nan),mode="lines",name="Observed robot errors (original SMC)",
                 line=dict(color=PALETTE[inspect_controller],width=2)))
+            if cfg.terminal_heading:
+                phase.add_trace(go.Scatter(x=np.where(~original,xval,np.nan),y=np.where(~original,yval,np.nan),mode="lines",name="Terminal heading mode",line=dict(color="#0D9488",width=2,dash="dot")))
             phase.add_trace(go.Scatter(
                 x=[0],y=[0],mode="markers",name="Error origin",
                 marker=dict(size=10,color="#0D9488",symbol="cross")))
