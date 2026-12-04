@@ -183,10 +183,11 @@ These statements are only at the exact goal position and initial rest;
 they are not general global stabilization guarantees.
 
 **Tab 4 → Pure spin at the exact goal** now runs a dedicated six-controller
-test, starting with XY exactly correct and an adjustable heading error.
-It reports final-goal success, settling time, peak XY drift, peak
-`|v|` and `|omega|`, and the controller's failure reason, with time
-series of heading, linear velocity, and angular velocity.
+test, starting with XY exactly correct (or with user-adjusted small
+XY offsets inside the final-position tolerance) and an adjustable heading
+error. It reports final-goal success, settling time, maximum movement from
+the initial XY, peak `|v|` and `|omega|`, and controller failure reasons,
+with time series of heading, linear velocity, and angular velocity.
 The test uses the same RK4 model and the selected motor/saturation
 settings. The rotation is declared successful only if the actual
 simulated movement remains sufficiently close to in-place.
