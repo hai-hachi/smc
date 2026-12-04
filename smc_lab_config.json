@@ -1,0 +1,149 @@
+{
+  "controllers": [
+    "I.3",
+    "I.4",
+    "I.5",
+    "II.2",
+    "II.3",
+    "II.4"
+  ],
+  "experiments": [
+    [
+      "point",
+      "a"
+    ],
+    [
+      "point",
+      "b"
+    ],
+    [
+      "point",
+      "c"
+    ],
+    [
+      "point",
+      "d"
+    ],
+    [
+      "point",
+      "e"
+    ],
+    [
+      "straight",
+      "a"
+    ],
+    [
+      "straight",
+      "b"
+    ],
+    [
+      "straight",
+      "c"
+    ],
+    [
+      "straight",
+      "d"
+    ],
+    [
+      "straight",
+      "e"
+    ],
+    [
+      "rectilinear",
+      "a"
+    ],
+    [
+      "rectilinear",
+      "b"
+    ],
+    [
+      "rectilinear",
+      "c"
+    ],
+    [
+      "rectilinear",
+      "d"
+    ],
+    [
+      "rectilinear",
+      "e"
+    ],
+    [
+      "circle",
+      "a"
+    ],
+    [
+      "circle",
+      "b"
+    ],
+    [
+      "circle",
+      "c"
+    ],
+    [
+      "circle",
+      "d"
+    ],
+    [
+      "circle",
+      "e"
+    ],
+    [
+      "sine",
+      "a"
+    ],
+    [
+      "sine",
+      "b"
+    ],
+    [
+      "sine",
+      "c"
+    ],
+    [
+      "sine",
+      "d"
+    ],
+    [
+      "sine",
+      "e"
+    ]
+  ],
+  "format": "scrobot-smc-study",
+  "inspector": {
+    "controller": "I.3",
+    "path": "point",
+    "start": "b"
+  },
+  "study": {
+    "c_theta": 1.4,
+    "c_x": 1.0,
+    "c_y": 1.0,
+    "control_dt": 0.01,
+    "dt": 0.001,
+    "duration": 90.0,
+    "eta1": 0.2,
+    "eta2": 0.2,
+    "heading_tolerance_deg": 10.0,
+    "ignore_singularity": true,
+    "k_a": 2.0,
+    "k_d": 1.8,
+    "k_s": 2.5,
+    "k_theta": 3.0,
+    "k_x": 1.2,
+    "k_y": 1.2,
+    "lam": 10.0,
+    "limit_physical": true,
+    "log_dt": 0.02,
+    "lookahead": 0.2,
+    "mu": 1.0,
+    "path_spacing": 0.05,
+    "phi1": 0.15,
+    "phi2": 0.15,
+    "pos_tolerance": 0.1,
+    "reaching_saturation": true,
+    "singular_guard": 0.01,
+    "v_ref": 0.4
+  },
+  "version": 1
+}
