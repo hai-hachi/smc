@@ -550,7 +550,13 @@ with tab_trajectory:
         ec4.metric("Current v",f"{float(hh['v'][k]):+.3f} m/s")
         ec5.metric("Current omega",f"{float(hh['omega'][k]):+.3f} rad/s")
         if pos_ready and not heading_ready:
-            if abs(float(hh["v"][k]))<0.02 and abs(float(hh["omega"][k]))>0.05:
+            if k==len(hh["t"])-1 and inspecting.failure:
+                st.warning("Final position is within tolerance but heading was not "
+                           "corrected before controller failure.")
+            elif k==len(hh["t"])-1 and not m["success"]:
+                st.warning("Final position is within tolerance but heading remained "
+                           "outside the threshold when this run timed out.")
+            elif abs(float(hh["v"][k]))<0.02 and abs(float(hh["omega"][k]))>0.05:
                 st.info("Final position is within tolerance; heading is not. "
                         "Near-in-place rotation observed; controller remains active.")
             else:
