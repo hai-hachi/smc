@@ -53,6 +53,18 @@ class FinalHeadingTests(unittest.TestCase):
         self.assertTrue(evaluate(rr)["success"])
         self.assertLess(float(np.max(np.hypot(rr.history["x"]-8.,rr.history["y"]))),1e-6)
 
+    def test_within_tolerance_position_error_is_not_forcibly_zeroed(self):
+        # A small residual offset is inside the tolerance circle, but the
+        # original SMC equation is still free to command nonzero v while
+        # correcting heading. Only exact XY alignment gives an exact spin.
+        cfg=StudyConfig(duration=.04,stationary_goal_reference=True)
+        rr=simulate("point","a","II.2",cfg,
+                    initial_pose=(.03,-.02,-math.pi/4))
+        self.assertAlmostEqual(rr.goal_reference_switch_s,0.)
+        self.assertLess(math.hypot(.03,-.02),cfg.pos_tolerance)
+        self.assertGreater(abs(float(rr.history["v_cmd"][0])),.005)
+        self.assertEqual(float(rr.history["stationary_goal_active"][0]),1.)
+
     def test_without_endpoint_switch_carrot_still_moves(self):
         cfg=StudyConfig(duration=.05,stationary_goal_reference=False)
         rr=simulate("straight","a","II.2",cfg,initial_pose=(8.,0.,-math.pi/4))
