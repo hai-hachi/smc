@@ -5,7 +5,7 @@ Physics: RK4 0.001 s, reference/controller update 0.010 s, 0.05 m discrete path.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import io
 import json
 import math
@@ -93,6 +93,7 @@ def selected_controllers():
 CONFIG_WIDGET_KEYS = {
     "duration":"cfg_duration","v_ref":"cfg_v_ref",
     "lookahead":"cfg_lookahead","pos_tolerance":"cfg_pos_tol",
+    "stationary_goal_reference":"cfg_stationary_goal_reference",
     "heading_tolerance_deg":"cfg_heading_tol","c_x":"cfg_cx",
     "c_y":"cfg_cy","c_theta":"cfg_cth","lam":"cfg_lam",
     "mu":"cfg_mu","k_d":"cfg_kd","k_a":"cfg_ka",
@@ -185,9 +186,16 @@ with st.sidebar:
     with st.expander("Success criteria", expanded=True):
         pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01,key="cfg_pos_tol")
         yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.,key="cfg_heading_tol")
-        st.caption("At the final pose, stop the robot immediately (v=ω=0). "
-                   "Closed paths also require 98.5% of a lap. "
-                   "Changing tolerances requires resimulation.")
+        stationary_goal_reference=st.checkbox(
+            "Use stationary final-pose reference for heading correction",
+            value=True,key="cfg_stationary_goal_reference",
+            help="When final position enters tolerance but heading does not, "
+                 "latch a fixed target (vR=omegaR=0) for the SAME six controller laws. "
+                 "Does not force v=0 or add an independent rotate-to-goal controller.")
+        st.caption("At successful final pose, cut all robot inputs (v=ω=0). "
+                   "Before heading success, the controller remains active; "
+                   "stationary reference ON means the final pose replaces the moving carrot. "
+                   "Circle still requires 98.5% of a lap.")
     with st.expander("SMC surface coefficients",expanded=False):
         cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cx")
         cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cy")
@@ -231,6 +239,7 @@ with st.sidebar:
                f"{WHEEL_ACCEL_MAX:.3f} m/s²; wheelbase {WHEEL_BASE_M:.3f} m.")
 
 cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
+                stationary_goal_reference=stationary_goal_reference,
                 limit_physical=limit_physical,
                 ignore_singularity=ignore_singularity and limit_physical,
                 reaching_saturation=reaching_saturation,
@@ -530,6 +539,11 @@ with tab_trajectory:
         b.metric("RMSE",f"{m['rmse_m']:.3f} m")
         c.metric("Settling time Ts",f"{m['settling_s']:.3f} s" if m["success"] else "Not reached")
         d.metric("ISE",f"{m['ise_m2s']:.3f} m²·s")
+        if math.isfinite(inspecting.goal_reference_switch_s):
+            st.caption(f"Stationary goal reference activated at t="
+                       f"{inspecting.goal_reference_switch_s:.3f} s. "
+                       "Nominal vR and omegaR are then zero; actual v and omega "
+                       "remain controlled by the selected SMC equation.")
         # Distinguish arrival at the final position from heading convergence.
         # No rotate-in-place override is introduced: measured v and w reveal
         # whether the original controller naturally performs this behavior.
