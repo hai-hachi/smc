@@ -19,8 +19,9 @@ import streamlit as st
 from smc_lab.study import (
     CONTROLLERS, CONTROLLER_LABELS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
     WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
-    make_path, start_pose, simulate, evaluate, cumulative_rmse,
+    make_path, start_pose, simulate, evaluate, cumulative_rmse, wrap,
 )
+from smc_lab.manifolds import projected_manifold, saturation_bands
 from smc_lab.config_io import encode_config, decode_config
 
 st.set_page_config(page_title="SMC · 25-case Controller Study", page_icon="📐", layout="wide")
@@ -529,6 +530,42 @@ with tab_trajectory:
         b.metric("RMSE",f"{m['rmse_m']:.3f} m")
         c.metric("Settling time Ts",f"{m['settling_s']:.3f} s" if m["success"] else "Not reached")
         d.metric("ISE",f"{m['ise_m2s']:.3f} m²·s")
+        # Distinguish arrival at the final position from heading convergence.
+        # No rotate-in-place override is introduced: measured v and w reveal
+        # whether the original controller naturally performs this behavior.
+        hh=inspecting.history
+        k=int(np.argmin(np.abs(hh["t"]-inspect_t)))
+        xnow,ynow,theta_now=(float(hh[field][k]) for field in ("x","y","theta"))
+        dx=float(goal[0])-xnow;dy=float(goal[1])-ynow
+        ex_goal=math.cos(theta_now)*dx+math.sin(theta_now)*dy
+        ey_goal=-math.sin(theta_now)*dx+math.cos(theta_now)*dy
+        etheta_goal=wrap(float(path.yaw[-1])-theta_now)
+        pos_ready=(math.hypot(dx,dy)<=pos_tol
+                   and abs(ex_goal)<=pos_tol and abs(ey_goal)<=pos_tol)
+        heading_ready=abs(math.degrees(etheta_goal))<=yaw_tol
+        ec1,ec2,ec3,ec4,ec5=st.columns(5)
+        ec1.metric("Final e_x",f"{ex_goal:+.3f} m")
+        ec2.metric("Final e_y",f"{ey_goal:+.3f} m")
+        ec3.metric("Final e_theta",f"{math.degrees(etheta_goal):+.2f}°")
+        ec4.metric("Current v",f"{float(hh['v'][k]):+.3f} m/s")
+        ec5.metric("Current omega",f"{float(hh['omega'][k]):+.3f} rad/s")
+        if pos_ready and not heading_ready:
+            if k==len(hh["t"])-1 and inspecting.failure:
+                st.warning("Final position is within tolerance but heading was not "
+                           "corrected before controller failure.")
+            elif k==len(hh["t"])-1 and not m["success"]:
+                st.warning("Final position is within tolerance but heading remained "
+                           "outside the threshold when this run timed out.")
+            elif abs(float(hh["v"][k]))<0.02 and abs(float(hh["omega"][k]))>0.05:
+                st.info("Final position is within tolerance; heading is not. "
+                        "Near-in-place rotation observed; controller remains active.")
+            else:
+                st.info("Final position is within tolerance but heading is not. "
+                        "Controller remains active; no forced spin-in-place is applied.")
+        elif pos_ready and heading_ready:
+            st.caption("Both final position and heading tolerances are satisfied "
+                       "(subject to the closed-path lap requirement).")
+
         if inspecting.failure:
             if m["success"]:
                 st.caption(f"Note: continued simulation encountered a later failure at "
@@ -652,40 +689,125 @@ with tab_control:
             st.caption("Zoom or pan with Plotly controls. Independent mode permits separate "
                        "horizontal and vertical scales; Autoscale resets the saved view.")
 
+            # Project the algebraic sliding manifold s2=0 into the natural
+            # robot-error coordinates for this particular controller.
+            # Derivative-defined surfaces cannot be represented by a single
+            # static line in the 2D error projection, so never invent one.
+            projection=projected_manifold(inspect_controller,cfg.lam,cfg.mu)
+            xval=np.asarray(h[projection.x_field],dtype=float)
+            yval=np.asarray(h[projection.y_field],dtype=float)
+            if projection.y_degrees:
+                yval=np.degrees(yval)
+            finite_x=xval[np.isfinite(xval)]
+            if len(finite_x):
+                xmin=min(float(np.min(finite_x)),0.0)
+                xmax=max(float(np.max(finite_x)),0.0)
+                xpad=max(0.05,0.10*(xmax-xmin))
+                span=np.linspace(xmin-xpad,xmax+xpad,250)
+            else:
+                span=np.linspace(-1.,1.,250)
+            manifold_y=projection.slope*span
+            if projection.y_degrees:
+                manifold_y=np.degrees(manifold_y)
+            axis_names={"ex":"e_x (m)","ey":"e_y (m)","etheta":"e_theta"}
+            ylabel="e_theta (degrees)" if projection.y_degrees else axis_names[projection.y_field]
             phase=go.Figure()
-            phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),
-                mode="lines",line=dict(color=PALETTE[inspect_controller],width=2),
-                name="Observed error trajectory"))
-            phase.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
-                marker=dict(size=11,color="#0D9488",symbol="cross"),
-                name="Error origin"))
-            phase.add_trace(go.Scatter(x=[h["ey"][idx]],y=[math.degrees(h["etheta"][idx])],
-                mode="markers",marker=dict(size=13,color="#F59E0B",
-                symbol="circle",line=dict(color="#111827",width=1)),
-                name="Current phase (history slider)"))
-            phase.add_hline(y=0,line_dash="dot",line_color="#64748B")
-            phase.add_vline(x=0,line_dash="dot",line_color="#64748B")
-            phase.update_layout(title="Robot-frame error phase portrait",
-                xaxis_title="e_y (m)",yaxis_title="e_theta (degrees)")
+            if cfg.reaching_saturation:
+                # In the projected plane s2 = a*(y - slope*x).
+                # Thus s2=±phi2 are *exact* parallel boundaries around s2=0,
+                # even when mu is negative (I.5).
+                band_offset=cfg.phi2/abs(projection.y_coefficient)
+                lower_y=projection.slope*span-band_offset
+                upper_y=projection.slope*span+band_offset
+                if projection.y_degrees:
+                    lower_y=np.degrees(lower_y)
+                    upper_y=np.degrees(upper_y)
+                phase.add_trace(go.Scatter(
+                    x=span,y=lower_y,mode="lines",
+                    line=dict(color="#9333EA",dash="dot",width=1.3),
+                    name="|s2| = phi2 (lower boundary)"))
+                phase.add_trace(go.Scatter(
+                    x=span,y=upper_y,mode="lines",fill="tonexty",
+                    fillcolor="rgba(147,51,234,0.12)",
+                    line=dict(color="#9333EA",dash="dot",width=1.3),
+                    name="|s2| = phi2 (upper boundary)"))
+            phase.add_trace(go.Scatter(
+                x=span,y=manifold_y,mode="lines",name="Exact manifold: s2 = 0",
+                line=dict(color="#16A34A",dash="dash",width=2.7)))
+            phase.add_trace(go.Scatter(
+                x=xval,y=yval,mode="lines",name="Observed robot errors",
+                line=dict(color=PALETTE[inspect_controller],width=2)))
+            phase.add_trace(go.Scatter(
+                x=[0],y=[0],mode="markers",name="Error origin",
+                marker=dict(size=10,color="#0D9488",symbol="cross")))
+            phase.add_trace(go.Scatter(
+                x=[xval[idx]],y=[yval[idx]],mode="markers",
+                name="Current error phase (slider)",
+                marker=dict(size=14,color="#F59E0B",symbol="circle",
+                            line=dict(color="#111827",width=1))))
+            phase.add_hline(y=0,line_color="#64748B",line_dash="dot",line_width=1)
+            phase.add_vline(x=0,line_color="#64748B",line_dash="dot",line_width=1)
+            phase.update_layout(
+                title=f"Robot-error phase portrait — {projection.equation}",
+                xaxis_title=axis_names[projection.x_field],yaxis_title=ylabel)
             draw_phase(phase,425,"phase-errors")
-            st.caption("The axes use different physical units: e_y is in metres and e_theta in degrees.")
+            st.caption(projection.caption + (
+                " Purple boundaries mark |s2|=phi2, with the saturation layer "
+                "|s2|<=phi2 shaded." if cfg.reaching_saturation else
+                " Saturation is off; no boundary layer is drawn."))
+
+            # The full two-surface manifold is the INTERSECTION of s1=0
+            # and s2=0 (the origin), not an arbitrary curve in s1-s2 space.
             surf=go.Figure()
-            surf.add_trace(go.Scatter(x=h["s1"],y=h["s2"],mode="lines",
-                line=dict(color="#2563EB",width=2),name="(s1(t), s2(t))"))
-            surf.add_trace(go.Scatter(x=[0],y=[0],mode="markers",
-                marker=dict(size=13,color="#0D9488",symbol="cross"),
-                name="Sliding manifold origin"))
-            surf.add_trace(go.Scatter(x=[h["s1"][idx]],y=[h["s2"][idx]],
-                mode="markers",marker=dict(size=14,color="#F59E0B",
-                line=dict(width=1,color="#111827")),
-                name="Current sliding phase"))
-            surf.add_hline(y=0,line_dash="dot",line_color="#64748B")
-            surf.add_vline(x=0,line_dash="dot",line_color="#64748B")
-            surf.update_layout(title="Sliding-surface phase portrait",
-                xaxis_title="s1 (its own units)",yaxis_title="s2 (its own units)")
+            bands=saturation_bands(cfg.reaching_saturation,cfg.phi1,cfg.phi2)
+            if bands is not None:
+                (sx0,sx1),(sy0,sy1)=bands
+                surf.add_vrect(x0=sx0,x1=sx1,fillcolor="#2563EB",
+                               opacity=0.11,line_width=0,layer="below")
+                surf.add_hrect(y0=sy0,y1=sy1,fillcolor="#9333EA",
+                               opacity=0.11,line_width=0,layer="below")
+                for xval_boundary,name in ((sx0,"-phi1"),(sx1,"+phi1")):
+                    surf.add_vline(x=xval_boundary,line_color="#2563EB",
+                        line_dash="dot",line_width=1.4,
+                        annotation_text=name,annotation_position="top left")
+                for yval_boundary,name in ((sy0,"-phi2"),(sy1,"+phi2")):
+                    surf.add_hline(y=yval_boundary,line_color="#9333EA",
+                        line_dash="dot",line_width=1.4,
+                        annotation_text=name,annotation_position="top right")
+            surf.add_vline(x=0,line_color="#0D9488",line_dash="dash",
+                           line_width=1.8,annotation_text="s1 = 0",
+                           annotation_position="bottom right")
+            surf.add_hline(y=0,line_color="#0D9488",line_dash="dash",
+                           line_width=1.8,annotation_text="s2 = 0",
+                           annotation_position="bottom left")
+            surf.add_trace(go.Scatter(
+                x=h["s1"],y=h["s2"],mode="lines",
+                line=dict(color="#2563EB",width=2),
+                name="Observed (s1(t), s2(t))"))
+            surf.add_trace(go.Scatter(
+                x=[0],y=[0],mode="markers",
+                marker=dict(size=14,color="#0D9488",symbol="cross"),
+                name="Sliding manifold: s1 = s2 = 0"))
+            surf.add_trace(go.Scatter(
+                x=[h["s1"][idx]],y=[h["s2"][idx]],mode="markers",
+                marker=dict(size=14,color="#F59E0B",
+                            line=dict(width=1,color="#111827")),
+                name="Current surface phase (slider)"))
+            surf.update_layout(
+                title="Sliding surfaces: s1 = 0, s2 = 0 and their intersection",
+                xaxis_title="s1 (surface units)",
+                yaxis_title="s2 (surface units)")
             draw_phase(surf,425,"phase-surfaces")
-            st.caption("The origin (0,0) is the intersection of the two sliding surfaces. "
-                       "The amber dot follows the linked history slider.")
+            if bands is not None:
+                st.caption("Green dashed axes: the two sliding surfaces. Their "
+                    "intersection is the full manifold s1=s2=0. "
+                    "Blue strip |s1| <= phi1; purple strip |s2| <= phi2. "
+                    "Their overlap is the saturation boundary-layer region.")
+            else:
+                st.caption("Green dashed axes show s1=0 and s2=0. "
+                           "Their intersection (0,0) is the full sliding manifold. "
+                           "The amber dot follows the linked history slider. "
+                           "Enable reaching-law saturation to show boundary layers.")
             for surface,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
                                       cfg.k_x if inspect_controller=="II.2" else
                                       cfg.k_y if inspect_controller=="II.3" else cfg.k_theta),
@@ -697,6 +819,17 @@ with tab_control:
                 rate[jumps]=np.nan
                 if len(rate)>1:rate[:-1][jumps[1:]]=np.nan
                 f=go.Figure()
+                if cfg.reaching_saturation:
+                    layer_width=cfg.phi1 if surface=="s1" else cfg.phi2
+                    f.add_vrect(x0=-layer_width,x1=layer_width,
+                                fillcolor="#9333EA",opacity=0.10,
+                                line_width=0,layer="below")
+                    f.add_vline(x=-layer_width,line_color="#9333EA",
+                                line_dash="dot",line_width=1.3,
+                                annotation_text="-phi")
+                    f.add_vline(x=layer_width,line_color="#9333EA",
+                                line_dash="dot",line_width=1.3,
+                                annotation_text="+phi")
                 f.add_trace(go.Scatter(x=h[surface],y=rate,mode="lines+markers",
                     marker=dict(size=3,color="#2563EB"),
                     line=dict(color="#2563EB",width=1.4),
