@@ -706,6 +706,25 @@ with tab_control:
             axis_names={"ex":"e_x (m)","ey":"e_y (m)","etheta":"e_theta"}
             ylabel="e_theta (degrees)" if projection.y_degrees else axis_names[projection.y_field]
             phase=go.Figure()
+            if cfg.reaching_saturation:
+                # In the projected plane s2 = a*(y - slope*x).
+                # Thus s2=±phi2 are *exact* parallel boundaries around s2=0,
+                # even when mu is negative (I.5).
+                band_offset=cfg.phi2/abs(projection.y_coefficient)
+                lower_y=projection.slope*span-band_offset
+                upper_y=projection.slope*span+band_offset
+                if projection.y_degrees:
+                    lower_y=np.degrees(lower_y)
+                    upper_y=np.degrees(upper_y)
+                phase.add_trace(go.Scatter(
+                    x=span,y=lower_y,mode="lines",
+                    line=dict(color="#9333EA",dash="dot",width=1.3),
+                    name="|s2| = phi2 (lower boundary)"))
+                phase.add_trace(go.Scatter(
+                    x=span,y=upper_y,mode="lines",fill="tonexty",
+                    fillcolor="rgba(147,51,234,0.12)",
+                    line=dict(color="#9333EA",dash="dot",width=1.3),
+                    name="|s2| = phi2 (upper boundary)"))
             phase.add_trace(go.Scatter(
                 x=span,y=manifold_y,mode="lines",name="Exact manifold: s2 = 0",
                 line=dict(color="#16A34A",dash="dash",width=2.7)))
@@ -726,7 +745,10 @@ with tab_control:
                 title=f"Robot-error phase portrait — {projection.equation}",
                 xaxis_title=axis_names[projection.x_field],yaxis_title=ylabel)
             draw_phase(phase,425,"phase-errors")
-            st.caption(projection.caption)
+            st.caption(projection.caption + (
+                " Purple boundaries mark |s2|=phi2, with the saturation layer "
+                "|s2|<=phi2 shaded." if cfg.reaching_saturation else
+                " Saturation is off; no boundary layer is drawn."))
 
             # The full two-surface manifold is the INTERSECTION of s1=0
             # and s2=0 (the origin), not an arbitrary curve in s1-s2 space.
