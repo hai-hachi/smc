@@ -87,6 +87,8 @@ class StudyConfig:
     phi2: float = 0.2
     pos_tolerance: float = 0.10
     heading_tolerance_deg: float = 5.0
+    terminal_heading: bool = False  # optional hard switch inside final position radius
+    k_h: float = 3.0  # independent final heading reaching gain
     c_x: float = 1.0
     c_y: float = 1.0
     c_theta: float = 1.4
@@ -104,13 +106,15 @@ class StudyConfig:
     def validate(self) -> "StudyConfig":
         for key in ("dt", "control_dt", "duration", "path_spacing", "lookahead", "pos_tolerance",
                     "c_x", "c_y", "c_theta", "lam", "k_d", "k_a", "k_x", "k_y",
-                    "k_theta", "k_s", "singular_guard", "log_dt"):
+                    "k_theta", "k_s", "k_h", "singular_guard", "log_dt"):
             if not math.isfinite(getattr(self, key)) or getattr(self, key) <= 0:
                 raise ValueError(f"{key} must be finite and positive")
         if not 0 < self.path_spacing <= 0.05 + 1e-10:
             raise ValueError("Study fixes path pose resolution to <= 0.05 m")
         if self.v_ref < 0 or not math.isfinite(self.v_ref):
             raise ValueError("v_ref must be nonnegative")
+        if not isinstance(self.terminal_heading, bool):
+            raise ValueError('terminal_heading must be a boolean')
         if not isinstance(self.limit_physical, bool):
             raise ValueError('limit_physical must be a boolean')
         if not isinstance(self.ignore_singularity, bool) or not isinstance(self.reaching_saturation, bool):
@@ -447,6 +451,12 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
                 command_type=method)
 
 
+def terminal_heading_command(theta: float, goal_heading: float, cfg: StudyConfig) -> tuple[float,float,float]:
+    """Stationary heading surface s_h; hard switch, same wheel limiter as approach."""
+    s_h=wrap(goal_heading-theta)
+    return 0.0,cfg.k_h*s_h,s_h
+
+
 def _wheel_targets(v: float, w: float) -> tuple[float,float,bool]:
     """Wheel-space envelope; no endpoint-dependent speed regulation."""
     load=abs(v)+0.5*WHEEL_BASE_M*abs(w)
@@ -499,7 +509,7 @@ def simulate(path_name: str, start: str, controller: str,
     full={k:[] for k in fine_keys}
     keys=("t","x","y","theta","v","omega","v_cmd","omega_cmd","vR","omegaR",
           "kappaR","kappaPP","ex","ey","etheta","exdot","eydot","ethetadot",
-          "s1","s2","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
+          "s1","s2","terminal_active","s_h","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
           "heading_distance","progress","carrot_index","carrot_x","carrot_y",
           "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
     hist={k:[] for k in keys}
@@ -511,6 +521,7 @@ def simulate(path_name: str, start: str, controller: str,
                      ey=math.nan,eth=math.nan,exdot=math.nan,eydot=math.nan,
                      ethdot=math.nan,vdot_cmd=0.,wdot_cmd=0.,command_type="")
     a_l=a_r=0.0; limited=False;jump_now=0
+    terminal_active=False
     for step in range(max_steps+1):
         t=step*cfg.dt
         x,y,theta,ul,ur=state
@@ -533,11 +544,9 @@ def simulate(path_name: str, start: str, controller: str,
         # lap on closed paths. Then cut both wheel commands immediately.
         goal_ex,goal_ey,goal_eth=_error(x,y,theta,end_goal_x,end_goal_y,end_goal_heading)
         lap_ok=not path.closed or progress>=0.985*path.length
-        goal_ok=(gdist<=cfg.pos_tolerance
-                 and abs(goal_ex)<=cfg.pos_tolerance
-                 and abs(goal_ey)<=cfg.pos_tolerance
-                 and abs(goal_eth)<=math.radians(cfg.heading_tolerance_deg)
-                 and lap_ok)
+        position_ready=(gdist<=cfg.pos_tolerance and abs(goal_ex)<=cfg.pos_tolerance
+                        and abs(goal_ey)<=cfg.pos_tolerance and lap_ok)
+        goal_ok=position_ready and abs(goal_eth)<=math.radians(cfg.heading_tolerance_deg)
         if goal_ok:
             stop_time=t
             state=(x,y,theta,0.0,0.0)
@@ -546,23 +555,41 @@ def simulate(path_name: str, start: str, controller: str,
             current_cmd.update(v_cmd=0.0,w_cmd=0.0,
                                vdot_cmd=0.0,wdot_cmd=0.0)
         if not goal_ok and step%control_steps==0 and step<max_steps:
-            idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
+            was_terminal=terminal_active
+            terminal_active=bool(cfg.terminal_heading and position_ready)
+            if was_terminal and not terminal_active:
+                # Return to approach if residual motion carries us outside the radius.
+                # Reinitialize only the integrated velocities; keep diagnostic counts.
+                command_memory.vint=v
+                command_memory.wint=w
+                last_inversion=None
+            idx=(len(path.xy)-1 if terminal_active else
+                 _carrot_index(path,x,y,nearest_segment,cfg.lookahead))
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
             prev_carrot=idx
-            car=_reference(path,idx,cfg.v_ref)
+            car=_reference(path,idx,0.0 if terminal_active else cfg.v_ref)
             try:
-                if controller in ("I.3","II.2","I.4","II.3"):
-                    current_ex=_error(x,y,theta,car.x,car.y,car.heading)[0]
-                    denominator=(1.0+cfg.lam*current_ex if controller in ("I.3","II.2")
-                                 else current_ex)
-                    if last_inversion is not None and last_inversion*denominator < 0:
-                        if not cfg.ignore_singularity:
-                            raise SingularController("Singular denominator sign crossed between control updates")
-                        sign_crossings+=1
-                    last_inversion=denominator
-                current_cmd=controller_command(controller,cfg,(x,y,theta),v,w,car,
-                                               command_memory,cfg.control_dt)
+                if terminal_active:
+                    vc,wc,sh=terminal_heading_command(theta,end_goal_heading,cfg)
+                    # No original two-surface inversion in terminal mode (including
+                    # singular e_x-based designs). Keep its diagnostics separate.
+                    current_cmd=dict(v_cmd=vc,w_cmd=wc,s1=math.nan,s2=math.nan,
+                        ex=goal_ex,ey=goal_ey,eth=goal_eth,
+                        exdot=-v+w*goal_ey,eydot=-w*goal_ex,ethdot=-w,
+                        vdot_cmd=0.,wdot_cmd=0.,command_type="terminal heading SMC")
+                else:
+                    if controller in ("I.3","II.2","I.4","II.3"):
+                        current_ex=_error(x,y,theta,car.x,car.y,car.heading)[0]
+                        denominator=(1.0+cfg.lam*current_ex if controller in ("I.3","II.2")
+                                     else current_ex)
+                        if last_inversion is not None and last_inversion*denominator < 0:
+                            if not cfg.ignore_singularity:
+                                raise SingularController("Singular denominator sign crossed between control updates")
+                            sign_crossings+=1
+                        last_inversion=denominator
+                    current_cmd=controller_command(controller,cfg,(x,y,theta),v,w,car,
+                                                   command_memory,cfg.control_dt)
             except SingularController as exc:
                 failure=str(exc);failure_time=t
                 # The current step still appears in decimated history below.
@@ -600,7 +627,8 @@ def simulate(path_name: str, start: str, controller: str,
                 signed_track=((x-a_xy[0])*(-segdy)+(y-a_xy[1])*segdx)/math.hypot(segdx,segdy)
             values=(t,x,y,theta,v,w,current_cmd["v_cmd"],current_cmd["w_cmd"],
                     car.v,car.omega,car.curvature,kpp,ex,ey,eth,dex,dey,deth,
-                    current_cmd["s1"],current_cmd["s2"],current_cmd["vdot_cmd"],
+                    current_cmd["s1"],current_cmd["s2"],terminal_active,
+                    goal_eth if terminal_active else math.nan,current_cmd["vdot_cmd"],
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
                     car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)
             for k,val in zip(keys,values):hist[k].append(float(val))

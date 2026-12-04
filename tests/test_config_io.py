@@ -18,6 +18,17 @@ class ConfigIOTests(unittest.TestCase):
         self.assertEqual(restored["controllers"],["II.3","I.4"])
         self.assertEqual(restored["inspector"]["path"],"rectilinear")
 
+    def test_terminal_heading_config_roundtrip_and_old_defaults(self):
+        cfg=StudyConfig(terminal_heading=True,k_h=4.5)
+        raw=encode_config(cfg,[],[])
+        self.assertEqual(decode_config(raw)["study"],cfg)
+        obj=json.loads(raw)
+        obj["study"].pop("terminal_heading")
+        obj["study"].pop("k_h")
+        restored=decode_config(json.dumps(obj))["study"]
+        self.assertFalse(restored.terminal_heading)
+        self.assertEqual(restored.k_h,3.)
+
     def test_reject_incorrect_format_and_incompatible_flags(self):
         with self.assertRaisesRegex(ValueError,"Not an SMC"):
             decode_config("{}")
