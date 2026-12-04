@@ -616,7 +616,7 @@ def simulate(path_name: str, start: str, controller: str,
                {k:np.asarray(v,dtype=np.float32) for k,v in full.items()},
                failure,failure_time,current_cmd["command_type"],
                limit_count/max(1,control_count),carrot_jumps,stop_time,
-               command_memory.regularizations+sign_crossings
+               command_memory.regularizations+sign_crossings)
 
 
 def evaluate(run: Run, position_tolerance:float|None=None,
