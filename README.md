@@ -19,6 +19,24 @@ python3 -m unittest discover -s tests -p 'test_study.py' -v
 
 The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibility with their existing tests, but the redesigned Streamlit application runs `smc_lab/study.py`. The optional Numba JIT accelerates the 1 ms simulation loops; the same physics equations work without it, albeit more slowly.
 
+## Optional initial heading SMC
+
+The independent **Initial heading SMC** toggle defaults OFF. On startup the
+robot selects the normal discrete lookahead carrot and commands v=0 and
+omega=k_initial*wrap(atan2(y_C-y,x_C-x)-theta). This is the line-of-sight
+bearing, not the carrot tangent. Default gain is 3.0 and the independent
+initial heading tolerance is 5 degrees. Once within tolerance, command zero
+rotation and, with physical limits enabled, wait for the wheels to stop;
+then activate the original controller once. This stage is not retriggered at
+later carrot changes. The same wheel-space limits apply throughout.
+
+If the carrot coincides with the robot, the bearing is undefined and initial
+alignment is skipped. If the terminal heading mode is enabled and the final
+position/lap gate is already met, terminal alignment takes priority.
+History exports include initial_active and s_initial; the velocity and
+surface plots distinguish initial, approach and terminal modes. Existing
+configuration files without these fields default to initial alignment OFF.
+
 ## Optional terminal heading SMC
 
 Under **Terminal heading SMC**, enable the checkbox and set the independent
@@ -76,7 +94,7 @@ The five offsets are expressed in the initial **path-tangent frame**, not fixed 
 | b | -2.0 m | +1.0 m | -5° |
 | c | 0.0 m | +1.0 m | +15° |
 | d | -2.0 m | -1.0 m | -135° |
-| e | -1.0 m | 0.0 m | 180° |
+| e | 0.0 m | 0.0 m | 180° |
 
 ## Reference: what is and is not RPP
 

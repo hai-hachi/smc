@@ -269,6 +269,56 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertLessEqual(float(np.max(abs(limited.history["wheel_r"]))),
                              WHEEL_MAX_MPS+1e-7)
 
+    def test_e_starts_at_origin_facing_backwards(self):
+        self.assertEqual(STARTS["e"],(0.,0.,180.))
+
+    def test_initial_heading_to_carrot_then_approach(self):
+        for physical in (False,True):
+            with self.subTest(physical=physical):
+                cfg=StudyConfig(duration=5.,initial_heading=True,limit_physical=physical)
+                run=simulate("straight","e","II.2",cfg)
+                h=run.history
+                active=h["initial_active"].astype(bool)
+                self.assertTrue(active[0])
+                self.assertTrue(np.any(~active))
+                first_main=int(np.flatnonzero(~active)[0])
+                self.assertFalse(np.any(active[first_main:]))
+                np.testing.assert_allclose(h["v_cmd"][active],0.)
+                np.testing.assert_allclose(h["x"][active],0.,atol=1e-8)
+                np.testing.assert_allclose(h["y"][active],0.,atol=1e-8)
+                self.assertTrue(np.all(np.isnan(h["s1"][active])))
+                self.assertLessEqual(abs(h["etheta"][first_main]),
+                                     math.radians(cfg.initial_heading_tolerance_deg)+.03)
+                self.assertGreater(h["x"][-1],.01)
+                self.assertFalse(run.failure)
+
+    def test_initial_heading_uses_bearing_not_tangent(self):
+        cfg=StudyConfig(duration=.1,initial_heading=True)
+        h=simulate("point","b","II.2",cfg).history
+        expected=math.atan2(-1.,2.)-math.radians(-5.)
+        self.assertAlmostEqual(h["s_initial"][0],expected)
+        self.assertAlmostEqual(h["omega_cmd"][0],cfg.k_initial*expected)
+
+    def test_initial_heading_shared_and_coincident_carrot(self):
+        cfg=StudyConfig(duration=.1,initial_heading=True)
+        for name in CONTROLLERS:
+            h=simulate("straight","e",name,cfg).history
+            self.assertTrue(h["initial_active"][0],name)
+        cfg=StudyConfig(duration=3.,initial_heading=True,terminal_heading=True)
+        run=simulate("point","e","II.3",cfg)
+        self.assertFalse(np.any(run.history["initial_active"]))
+        self.assertTrue(run.history["terminal_active"][0])
+        self.assertTrue(evaluate(run)["success"])
+
+    def test_initial_heading_validation_and_disabled(self):
+        self.assertFalse(StudyConfig().initial_heading)
+        for kwargs in ({"initial_heading":"yes"},{"k_initial":0.},{"initial_heading_tolerance_deg":0.}):
+            with self.assertRaises(ValueError):
+                StudyConfig(**kwargs).validate()
+        h=simulate("straight","a","II.2",StudyConfig(duration=.1)).history
+        self.assertFalse(np.any(h["initial_active"]))
+        self.assertTrue(np.all(np.isnan(h["s_initial"])))
+
     def test_terminal_heading_command_and_validation(self):
         from smc_lab.study import terminal_heading_command
         self.assertFalse(StudyConfig().terminal_heading)
