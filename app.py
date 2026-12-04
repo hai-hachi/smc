@@ -602,7 +602,8 @@ with tab_control:
                                 yaxis_title="Denominator e_x (m)")
                 panel_plot(f,300,key=f"singularity-ex-{prefix}")
                 st.caption(f"The I.4 and II.3 inversions divide by e_x. "
-                           f"Guard threshold: |e_x| < {cfg.singular_guard:.4f} m.")
+                           f"Guard threshold: |e_x| < {cfg.singular_guard:.4f} m. "
+                           f"Regularization events in this run: {inspecting.regularization_events}.")
             elif inspect_controller in ("I.3","II.2"):
                 f=go.Figure()
                 f.add_trace(sample_line(h["t"],1+cfg.lam*h["ex"],
@@ -619,7 +620,8 @@ with tab_control:
                                 yaxis_title="Dimensionless inversion denominator D")
                 panel_plot(f,300,key=f"singularity-D-{prefix}")
                 st.caption(f"The angular command is undefined for D=0 "
-                           f"(e_x=-1/lambda). Guard: |D| < {cfg.singular_guard:.4f}.")
+                           f"(e_x=-1/lambda). Guard: |D| < {cfg.singular_guard:.4f}. "
+                           f"Regularization events: {inspecting.regularization_events}.")
         with d:
             st.markdown("**Phase portrait axis controls**")
             mode_col,ratio_col,auto_col=st.columns([2.3,1.6,1.2])
@@ -807,10 +809,10 @@ with tab_rmse:
 
 with tab_summary:
     st.subheader("Final scorecard · 25 experiments × 6 controllers")
-    st.caption("Each controller cell contains three boxes: settling time T_s (s), "
-               "cross-track RMSE (m), and ISE (m²·s). For the point case, both error "
-               "integrals use distance to the target. A failed run retains partial "
-               "RMSE/ISE, but T_s is not reported and it cannot win the ranking.")
+    st.caption("Each controller cell contains T_s, RMSE and ISE. A REG tag means "
+               "the singularity override intervened; such results use a modified "
+               "controller law and cannot be interpreted as exact SMC. "
+               "Point tests use distance to target rather than cross-track error.")
     all_meta={}
     rows=[]
     for path_name in PATHS:
@@ -882,11 +884,14 @@ with tab_summary:
                     continue
                 m=all_meta[key]
                 success=bool(m["success"])
-                status="✓ SUCCESS" if success else m["status"]
+                status=("✓ SUCCESS" if success else m["status"])+(
+                    f" · REG {m['regularization_events']}" if m["regularization_events"] else "")
                 statuscss="success" if success else "timeout" if m["status"]=="TIMEOUT" else "error"
                 note=(m["failure"] or
                       ("Goal not reached within simulation duration" if not success else
                        "Successful, zero inputs at goal"))
+                if m["regularization_events"]:
+                    note+=f"; {m['regularization_events']} guarded singularity interventions"
                 pieces.append(f"<td title='{html.escape(note,quote=True)}'><div class='smc-status {statuscss}'>"
                               +html.escape(status)+"</div><div class='smc-triplet'>")
                 for metric,caption,precision in (("settling_s","T_s",2),
@@ -922,6 +927,7 @@ with tab_summary:
                 "T_s (s)":None,
                 "Partial RMSE (m)":round(m["rmse_m"],4),
                 "Partial ISE (m²·s)":round(m["ise_m2s"],4),
+                "Regularizations":m["regularization_events"],
                 "Reason":m["failure"] or "Goal tolerance not reached"})
     for (path_name,case,code),message in failures.items():
         failure_rows.append({"Experiment":f"{NAMES[path_name]} / {case}",
@@ -948,16 +954,17 @@ with tab_summary:
             "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
                 if passed else math.nan,
             "Singular":sum(all_meta[k]["status"]=="SINGULAR" for k in checked),
+            "Guarded interventions":sum(all_meta[k]["regularization_events"] for k in checked),
             "Timeout / other failure":sum(all_meta[k]["status"] in ("TIMEOUT","FAILED") for k in checked),
             "Engine errors":errors_count})
     ranking=pd.DataFrame(ranks).sort_values(
         ["Completed / 25","Median T_s (s)","Mean RMSE (m)","Mean ISE (m²·s)","Singular"],
         ascending=[False,True,True,True,True],na_position="last")
     st.subheader("Controller ranking")
-    st.caption("Priority: number of successful experiments, then shorter median T_s, "
-               "lower mean RMSE, lower mean ISE, and fewer singularities. "
-               "Accuracy metrics average successful runs only; point-goal error "
-               "and path cross-track error are different and are broken out below.")
+    st.caption("Priority: successful experiments, then median T_s, RMSE, ISE and singularities. "
+               "Guarded-intervention counts are displayed separately; compare regularized "
+               "runs against strict SMC runs with care. Point-goal and path errors "
+               "are summarized separately by path family.")
     st.dataframe(ranking,hide_index=True,use_container_width=True)
     if len(all_meta)+len(failures)<25*len(CONTROLLERS):
         st.warning("Provisional ranking: fewer than 150 runs are available. "
@@ -991,6 +998,6 @@ with tab_summary:
                 file_name=f"smc_{inspect_path}_{cc}_{inspect_controller.replace('.','')}_history.csv",
                 mime="text/csv")
 
-st.caption("Model scope: kinematic differential drive with 100 RPM / 0.25 s wheel limits; "
-           "the discrete robot-dependent waypoint is not a twice-differentiable feasible "
-           "reference. This lab is a numerical comparison, not a new full-pose Lyapunov proof.")
+st.caption("Model scope: 1 ms kinematic RK4 and discrete robot-dependent carrot. "
+           "Physical wheel limits, guarded singularity continuation and saturated reaching "
+           "are optional. Results are numerical experiments, not a new full-pose stability proof.")
