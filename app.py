@@ -481,6 +481,10 @@ with tab_carrot:
         fig.add_trace(sample_line(h["t"],h["vR"],"vR(t)","#0D9488"))
         fig.add_trace(sample_line(h["t"],h["omegaR"],"ωR(t)","#DC2626"))
         fig.add_trace(sample_line(h["t"],h["kappaR"],"κR(t) 1/m","#9333EA"))
+        if math.isfinite(inspecting.goal_reference_switch_s):
+            fig.add_vline(x=inspecting.goal_reference_switch_s,
+                line_dash="dot",line_color="#F59E0B",line_width=2,
+                annotation_text="Fixed goal reference")
         fig.add_vline(x=inspect_t,line_dash="dash",line_color="#64748B")
         fig.update_layout(xaxis_title="Simulation time (s)",yaxis_title="Nominal reference")
         panel_plot(fig,350,key=f"carrot-reference-history-{inspect_path}-{cc}-{inspect_controller}")
