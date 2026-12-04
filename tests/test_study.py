@@ -161,7 +161,7 @@ class ControllerEquationTests(unittest.TestCase):
         c=StudyConfig(reaching_saturation=True,eta1=.3,eta2=.4)
         z=controller_command("I.3",c,(-.7,.1,.3),.1,-.05,ref,_CommandMemory(),.01)
         self.assertTrue(math.isfinite(z["vdot_cmd"]))
-        self.assertTrue(math.isfinite(z["omega_cmd"]))
+        self.assertTrue(math.isfinite(z["w_cmd"]))
 
     def test_guarded_singularity_requires_motor_limits(self):
         with self.assertRaisesRegex(ValueError,"requires physical"):
