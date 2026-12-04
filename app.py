@@ -875,6 +875,99 @@ with tab_control:
                        "on smooth intervals, not a guarantee of physical tracking.")
 
 
+    with st.expander("Pure spin at the exact goal — six-controller diagnostic",expanded=False):
+        st.caption("Start exactly at the target x/y with a heading error. "
+                   "The reference is stationary (vR=omegaR=0). No alternate "
+                   "heading controller or forced zero-linear-velocity rule is applied.")
+        pa,pb,pc=st.columns([2,2,2])
+        with pa:
+            spin_angle=st.slider("Heading error at start (degrees)",5,175,45,5,
+                                 key="spin_probe_angle")
+        with pb:
+            spin_duration=st.slider("Maximum probe time (s)",2,20,8,1,
+                                    key="spin_probe_duration")
+        with pc:
+            st.write("")
+            do_spin=st.button("Test all six controllers",type="primary",
+                              key="spin_probe_run")
+        probe_sig=(sig_for(cfg),spin_angle,spin_duration)
+        if do_spin:
+            probe_cfg=replace(cfg,duration=float(spin_duration))
+            results,errors={},{}
+            for design in CONTROLLERS:
+                try:
+                    results[design]=simulate(
+                        "point","a",design,probe_cfg,
+                        initial_pose=(0.0,0.0,-math.radians(spin_angle)))
+                except Exception as exc:
+                    errors[design]=f"{type(exc).__name__}: {exc}"
+            st.session_state.spin_probe_data=(probe_sig,results,errors)
+        stored=st.session_state.get("spin_probe_data")
+        if stored is not None and stored[0]==probe_sig:
+            results,errors=stored[1],stored[2]
+            rows=[]
+            for design in CONTROLLERS:
+                if design not in results:
+                    rows.append({"Controller":nice(design),"Status":"ERROR",
+                        "T_s (s)":None,"Max drift (m)":None,
+                        "Max |v| (m/s)":None,"Max |omega| (rad/s)":None,
+                        "Rotates in place":False,"Note":errors.get(design,"Execution error")})
+                    continue
+                run=results[design];metric=evaluate(run)
+                hspin=run.history
+                max_drift=float(np.max(np.hypot(hspin["x"],hspin["y"])))
+                max_v=float(np.max(np.abs(hspin["v"])))
+                max_w=float(np.max(np.abs(hspin["omega"])))
+                is_spin=bool(metric["success"] and max_drift<=0.01
+                             and max_v<=0.02 and max_w>0.05)
+                rows.append({"Controller":nice(design),"Status":metric["status"],
+                    "T_s (s)":round(metric["settling_s"],3) if metric["success"] else None,
+                    "Max drift (m)":round(max_drift,5),
+                    "Max |v| (m/s)":round(max_v,5),
+                    "Max |omega| (rad/s)":round(max_w,4),
+                    "Rotates in place":is_spin,
+                    "Note":run.failure or ("Timeout" if not metric["success"] else "")})
+            st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+            st.caption("Pass requires successful heading convergence with peak XY drift ≤1 cm, "
+                       "peak |v| ≤0.02 m/s and peak |omega| >0.05 rad/s. "
+                       "I.4 and II.3 may fail at the ex=0 singularity; guarded runs "
+                       "use a modified inversion and are not exact SMC.")
+            f=go.Figure()
+            for design,run in results.items():
+                hh=run.history
+                heading_error=np.degrees(
+                    np.arctan2(np.sin(-hh["theta"]),np.cos(-hh["theta"])))
+                f.add_trace(sample_line(hh["t"],heading_error,
+                            nice(design),PALETTE[design]))
+            f.add_hline(y=cfg.heading_tolerance_deg,line_color="#0D9488",
+                        line_dash="dot",annotation_text="+ heading tolerance")
+            f.add_hline(y=-cfg.heading_tolerance_deg,line_color="#0D9488",
+                        line_dash="dot",annotation_text="- heading tolerance")
+            f.update_layout(title="Final heading error — pure-spin probe",
+                            xaxis_title="Time (s)",yaxis_title="Heading error (deg)")
+            panel_plot(f,365,key=f"spin-heading-{spin_angle}-{spin_duration}")
+            colv,colw=st.columns(2)
+            with colv:
+                f=go.Figure()
+                for design,run in results.items():
+                    f.add_trace(sample_line(run.history["t"],run.history["v"],
+                                nice(design),PALETTE[design]))
+                f.update_layout(title="Applied linear velocity",xaxis_title="Time (s)",
+                                yaxis_title="v (m/s)")
+                panel_plot(f,320,key=f"spin-v-{spin_angle}-{spin_duration}")
+            with colw:
+                f=go.Figure()
+                for design,run in results.items():
+                    f.add_trace(sample_line(run.history["t"],run.history["omega"],
+                                nice(design),PALETTE[design]))
+                f.update_layout(title="Applied angular velocity",xaxis_title="Time (s)",
+                                yaxis_title="omega (rad/s)")
+                panel_plot(f,320,key=f"spin-w-{spin_angle}-{spin_duration}")
+        else:
+            st.caption("Run the probe to measure which controller can actually turn "
+                       "while maintaining the correct XY position.")
+
+
 with tab_rmse:
     st.subheader("Path accuracy, integrated error and settling time")
     same_case=[runs[(inspect_path,cc,c)] for c in CONTROLLERS
