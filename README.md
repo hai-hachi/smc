@@ -24,7 +24,7 @@ The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibil
 1. **Experiments** — A five-start-pose diagram above the 5 × 5 checkbox matrix; six renamed controller selections; surface/reaching gains; run selected cases or all 150 combinations.
 2. **Path & Carrot** — Inspect 5 cm points, carrot and curvature neighbors, lookahead circle and nominal reference rates with a linked history slider. Stable Plotly views preserve zoom while scrubbing.
 3. **Trajectory Inspector** — Equal-scale overlay of the six trajectories, thinner direction arrows at the time-linked robot, goal radius, T_s / RMSE / ISE. Path and initial position have separate dropdowns.
-4. **Controller Analysis** — Gridded error/velocity/surface histories, singularity guards, and phase portraits with independent, equal or custom aspect ratios, zoom/pan and Autoscale. All phase plots show the current slider-linked point; red ideal rates reflect the selected reaching law.
+4. **Controller Analysis** — Gridded error/velocity/surface histories, singularity guards, and phase portraits with independent, equal or custom aspect ratios, zoom/pan and Autoscale. Exact controller-specific s2=0 lines, both sliding surfaces s1=0/s2=0 and their intersection (0,0), and saturation boundaries (when enabled) are overlaid. All plots show the current slider-linked point; red ideal rates reflect the selected reaching law.
 5. **RMSE & Convergence** — Goal distance, signed cross-track zone, cumulative RMSE, cumulative ISE, and settling time T_s (first valid terminal arrival). No common-time RMSE.
 6. **Final Summary** — Every one of 25 × 6 cells is split into three colored T_s/RMSE/ISE boxes; failed and unfinished runs retain partial scores with explicit status. Interactive selection grid opens the inspected run; rankings prioritize success count then T_s, RMSE, ISE.
 
@@ -115,6 +115,26 @@ the simulation immediately **sets v=omega=0, both wheel velocities to zero,
 and ends the run**. This is a terminal stop, not endpoint speed scaling.
 Changing goal tolerances affects the simulation's stopping time, so Streamlit
 clears stored runs and requires resimulation when those thresholds change.
+
+
+**Goal heading is mandatory:** the stop rule checks the final-pose body-frame
+\`|e_x^{goal}|\`, \`|e_y^{goal}|\` and
+\`|e_theta^{goal}|\` plus the Euclidean position tolerance. Being close
+to the goal in x/y alone never stops the robot. The trajectory inspector
+shows current final-pose errors and actual linear/angular velocities, so you
+can see whether a controller naturally spins in place while correcting the
+last heading error. No separate rotate-in-place behavior is inserted.
+
+**Manifold overlays:** the error-plane portrait chooses (e_y,e_theta),
+(e_x,e_theta), or (e_x,e_y) according to the selected controller, then plots
+its *exact algebraic* s2=0 line. This avoids wrongly projecting a
+derivative-defined s1 surface as a fixed line. The (s1,s2) portrait
+marks the two surfaces s1=0 and s2=0, whose intersection is the full
+sliding manifold (0,0). When reaching saturation is ON, the plots shade
+|s1|<=phi1 and |s2|<=phi2, mark their ±phi boundary lines, and show
+the corresponding projected |s2|<=phi2 band in the error portrait.
+These are *sliding-variable boundary layers*, not physical robot
+position-tolerance regions.
 
 ## Configuration save and load
 
