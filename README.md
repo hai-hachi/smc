@@ -118,8 +118,8 @@ clears stored runs and requires resimulation when those thresholds change.
 
 
 **Goal heading is mandatory:** the stop rule checks the final-pose body-frame
-\`|e_x^{goal}|\`, \`|e_y^{goal}|\` and
-\`|e_theta^{goal}|\` plus the Euclidean position tolerance. Being close
+`|e_x^{goal}|`, `|e_y^{goal}|` and
+`|e_theta^{goal}|` plus the Euclidean position tolerance. Being close
 to the goal in x/y alone never stops the robot. The trajectory inspector
 shows current final-pose errors and actual linear/angular velocities, so you
 can see whether a controller naturally spins in place while correcting the
