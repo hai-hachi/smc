@@ -21,6 +21,7 @@ from smc_lab.study import (
     WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
     make_path, start_pose, simulate, evaluate, cumulative_rmse,
 )
+from smc_lab.config_io import encode_config, decode_config
 
 st.set_page_config(page_title="SMC · 25-case Controller Study", page_icon="📐", layout="wide")
 st.markdown("""<style>
@@ -34,7 +35,7 @@ PALETTE = {
     "I.3":"#7C3AED", "I.4":"#C026D3", "I.5":"#EA580C",
     "II.2":"#0D9488", "II.3":"#2563EB", "II.4":"#DC2626",
 }
-NAMES={"point":"Point", "straight":"Straight", "square":"Square",
+NAMES={"point":"Point", "straight":"Straight", "rectilinear":"Rectilinear",
        "circle":"Circle", "sine":"Sine"}
 DISPLAY_TO_CODE = {v:k for k,v in CONTROLLER_LABELS.items()}
 def nice(code:str) -> str:
@@ -87,6 +88,54 @@ def selected_controllers():
     return [c for c in CONTROLLERS if st.session_state[f"controller_{c}"]]
 
 
+# Keys allow imported JSON to restore already-visible Streamlit controls.
+CONFIG_WIDGET_KEYS = {
+    "duration":"cfg_duration","v_ref":"cfg_v_ref",
+    "lookahead":"cfg_lookahead","pos_tolerance":"cfg_pos_tol",
+    "heading_tolerance_deg":"cfg_heading_tol","c_x":"cfg_cx",
+    "c_y":"cfg_cy","c_theta":"cfg_cth","lam":"cfg_lam",
+    "mu":"cfg_mu","k_d":"cfg_kd","k_a":"cfg_ka",
+    "k_x":"cfg_kx","k_y":"cfg_ky","k_theta":"cfg_kth",
+    "k_s":"cfg_ks","singular_guard":"cfg_guard",
+    "limit_physical":"limit_physical",
+    "ignore_singularity":"ignore_singularity",
+    "reaching_saturation":"reaching_saturation",
+    "eta1":"cfg_eta1","eta2":"cfg_eta2",
+    "phi1":"cfg_phi1","phi2":"cfg_phi2",
+}
+
+
+def apply_uploaded_config():
+    uploaded=st.session_state.get("uploaded_smc_config")
+    if uploaded is None:
+        st.session_state.config_feedback=("error","Choose a JSON configuration first.")
+        return
+    try:
+        decoded=decode_config(uploaded.getvalue().decode("utf-8"))
+    except (ValueError,UnicodeDecodeError,TypeError,KeyError) as exc:
+        st.session_state.config_feedback=("error",str(exc))
+        return
+    cfg=decoded["study"]
+    for field,key in CONFIG_WIDGET_KEYS.items():
+        st.session_state[key]=getattr(cfg,field)
+    picked=set(decoded["experiments"])
+    for p in PATHS:
+        for pos in STARTS:
+            st.session_state[f"exp_{p}_{pos}"]=(p,pos) in picked
+    selected=set(decoded["controllers"])
+    for controller in CONTROLLERS:
+        st.session_state[f"controller_{controller}"]=controller in selected
+    inspector=decoded["inspector"]
+    st.session_state.inspect_path_name=inspector["path"]
+    st.session_state.inspect_position=inspector["start"]
+    st.session_state.inspect_controller=inspector["controller"]
+    st.session_state.inspect_time=0.0
+    st.session_state.study_runs={}
+    st.session_state.study_failures={}
+    st.session_state.study_signature=None
+    st.session_state.config_feedback=("success","Configuration loaded; run the selected experiments.")
+
+
 def sig_for(cfg:StudyConfig):
     # Stop tolerances now affect dynamics, so invalidate saved runs on changes.
     return json.dumps(asdict(cfg),sort_keys=True)
@@ -129,37 +178,62 @@ with st.sidebar:
     st.metric("Path point spacing","0.050 m")
     st.metric("RK4 physics step","0.001 s")
     st.caption("SMC/controller updates: 0.010 s; chart samples: 0.020 s")
-    duration=st.slider("Maximum simulation duration (s)",10.,120.,90.,5.)
-    cruise=st.slider("Nominal path reference vR (m/s)",0.05,0.52,0.30,0.01)
-    lookahead=st.slider("Discrete carrot lookahead (m)",0.10,2.0,0.60,0.05)
+    duration=st.slider("Maximum simulation duration (s)",10.,120.,90.,5.,key="cfg_duration")
+    cruise=st.slider("Nominal path reference vR (m/s)",0.05,0.52,0.30,0.01,key="cfg_v_ref")
+    lookahead=st.slider("Discrete carrot lookahead (m)",0.10,2.0,0.60,0.05,key="cfg_lookahead")
     with st.expander("Success criteria", expanded=True):
-        pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01)
-        yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.)
+        pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01,key="cfg_pos_tol")
+        yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.,key="cfg_heading_tol")
         st.caption("At the final pose, stop the robot immediately (v=ω=0). "
                    "Closed paths also require 98.5% of a lap. "
                    "Changing tolerances requires resimulation.")
     with st.expander("SMC surface coefficients",expanded=False):
-        cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05)
-        cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05)
-        cth=st.number_input("c_theta",min_value=0.05,max_value=10.,value=1.4,step=0.05)
-        lam=st.number_input("lambda (1/m)",min_value=0.05,max_value=10.,value=2.0,step=0.1)
-        mu=st.number_input("mu (dimensionless, nonzero)",min_value=-10.0,max_value=10.0,value=1.0,step=0.1)
+        cx=st.number_input("c_x",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cx")
+        cy=st.number_input("c_y",min_value=0.05,max_value=10.,value=1.0,step=0.05,key="cfg_cy")
+        cth=st.number_input("c_theta",min_value=0.05,max_value=10.,value=1.4,step=0.05,key="cfg_cth")
+        lam=st.number_input("lambda (1/m)",min_value=0.05,max_value=10.,value=2.0,step=0.1,key="cfg_lam")
+        mu=st.number_input("mu (dimensionless, nonzero)",min_value=-10.0,max_value=10.0,value=1.0,step=0.1,key="cfg_mu")
     with st.expander("Exponential reaching gains",expanded=False):
-        kd=st.number_input("k_d (derivative surface)",min_value=0.1,max_value=12.,value=1.8,step=0.1)
-        ka=st.number_input("k_a (paired algebraic surface)",min_value=0.1,max_value=12.,value=2.0,step=0.1)
-        kx=st.number_input("k_x",min_value=0.1,max_value=12.,value=1.2,step=0.1)
-        ky=st.number_input("k_y",min_value=0.1,max_value=12.,value=1.2,step=0.1)
-        kth=st.number_input("k_theta",min_value=0.1,max_value=12.,value=1.8,step=0.1)
-        ks=st.number_input("k_s",min_value=0.1,max_value=12.,value=2.0,step=0.1)
-        guard=st.number_input("Singularity guard |denominator|",0.0001,0.1,0.01,0.001,format="%.4f")
+        kd=st.number_input("k_d (derivative surface)",min_value=0.1,max_value=12.,value=1.8,step=0.1,key="cfg_kd")
+        ka=st.number_input("k_a (paired algebraic surface)",min_value=0.1,max_value=12.,value=2.0,step=0.1,key="cfg_ka")
+        kx=st.number_input("k_x",min_value=0.1,max_value=12.,value=1.2,step=0.1,key="cfg_kx")
+        ky=st.number_input("k_y",min_value=0.1,max_value=12.,value=1.2,step=0.1,key="cfg_ky")
+        kth=st.number_input("k_theta",min_value=0.1,max_value=12.,value=1.8,step=0.1,key="cfg_kth")
+        ks=st.number_input("k_s",min_value=0.1,max_value=12.,value=2.0,step=0.1,key="cfg_ks")
+        guard=st.number_input("Singularity guard |denominator|",0.0001,0.1,0.01,0.001,format="%.4f",key="cfg_guard")
     limit_physical=st.checkbox("Enable physical velocity and acceleration limits",
                                value=False,key="limit_physical",
                                help="Default off: unconstrained differential-drive velocities; singularity checks still apply.")
+    ignore_singularity=st.checkbox("Continue through singularities (guarded)",
+                               value=False,key="ignore_singularity",
+                               disabled=not limit_physical,
+                               help="Only with motor limits ON: replace near-zero denominators with a signed guard. This changes the control law and is tracked as a regularization.")
+    if not limit_physical and ignore_singularity:
+        st.warning("Enable physical limits to use guarded singularity continuation.")
+    with st.expander("Reaching-law saturation",expanded=False):
+        reaching_saturation=st.checkbox("Add saturation switching term",value=False,
+                                       key="reaching_saturation")
+        st.latex(r"\\dot{s}_i=-k_i s_i-\\eta_i\\,\\operatorname{sat}(s_i/\\phi_i)")
+        eta1=st.number_input("Switching gain eta1",min_value=0.0,max_value=20.0,
+                              value=0.3,step=0.1,key="cfg_eta1",
+                              disabled=not reaching_saturation)
+        eta2=st.number_input("Switching gain eta2",min_value=0.0,max_value=20.0,
+                              value=0.3,step=0.1,key="cfg_eta2",
+                              disabled=not reaching_saturation)
+        phi1=st.number_input("Boundary layer phi1",min_value=0.001,max_value=10.0,
+                              value=0.2,step=0.05,key="cfg_phi1",
+                              disabled=not reaching_saturation)
+        phi2=st.number_input("Boundary layer phi2",min_value=0.001,max_value=10.0,
+                              value=0.2,step=0.05,key="cfg_phi2",
+                              disabled=not reaching_saturation)
     st.caption(f"Motor ratings: {WHEEL_MAX_RPM:.0f} RPM; {WHEEL_MAX_MPS:.3f} m/s per wheel; "
                f"{WHEEL_ACCEL_MAX:.3f} m/s²; wheelbase {WHEEL_BASE_M:.3f} m.")
 
 cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
                 limit_physical=limit_physical,
+                ignore_singularity=ignore_singularity and limit_physical,
+                reaching_saturation=reaching_saturation,
+                eta1=eta1,eta2=eta2,phi1=phi1,phi2=phi2,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
                 k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
@@ -168,6 +242,23 @@ try:
     cfg.validate()
 except ValueError as exc:
     st.error(str(exc));st.stop()
+
+with st.sidebar.expander("Save / load laboratory configuration",expanded=True):
+    st.download_button("Save config (.json)",
+        data=encode_config(cfg,selected_experiments(),selected_controllers(),{
+            "path":st.session_state.inspect_path_name,
+            "start":st.session_state.inspect_position,
+            "controller":st.session_state.inspect_controller}),
+        file_name="smc_lab_config.json",mime="application/json",
+        use_container_width=True)
+    st.file_uploader("Load config (.json)",type=["json"],key="uploaded_smc_config")
+    st.button("Load config",on_click=apply_uploaded_config,use_container_width=True)
+    if "config_feedback" in st.session_state:
+        kind,message=st.session_state.config_feedback
+        if kind=="success":
+            st.success(message)
+        else:
+            st.error(message)
 
 signature=sig_for(cfg)
 if st.session_state.study_signature != signature:
