@@ -875,10 +875,12 @@ with tab_control:
                        "on smooth intervals, not a guarantee of physical tracking.")
 
 
-    with st.expander("Pure spin at the exact goal — six-controller diagnostic",expanded=False):
-        st.caption("Start exactly at the target x/y with a heading error. "
+    with st.expander("Heading correction at/near the final position — six-controller test",expanded=False):
+        st.caption("Start at or within the final XY tolerance with a heading error. "
                    "The reference is stationary (vR=omegaR=0). No alternate "
-                   "heading controller or forced zero-linear-velocity rule is applied.")
+                   "heading controller or forced zero-linear-velocity rule is applied. "
+                   "Zero offsets test a mathematically exact spin; small offsets test "
+                   "whether the real law keeps its position while correcting heading.")
         pa,pb,pc=st.columns([2,2,2])
         with pa:
             spin_angle=st.slider("Heading error at start (degrees)",5,175,45,5,
@@ -890,15 +892,26 @@ with tab_control:
             st.write("")
             do_spin=st.button("Test all six controllers",type="primary",
                               key="spin_probe_run")
-        probe_sig=(sig_for(cfg),spin_angle,spin_duration)
-        if do_spin:
+        pxcol,pycol=st.columns(2)
+        with pxcol:
+            spin_x=st.slider("Initial X offset inside goal region (m)",-0.10,0.10,0.0,0.005,
+                             key="spin_probe_x")
+        with pycol:
+            spin_y=st.slider("Initial Y offset inside goal region (m)",-0.10,0.10,0.0,0.005,
+                             key="spin_probe_y")
+        offsets_inside=math.hypot(spin_x,spin_y)<=cfg.pos_tolerance+1e-10
+        if not offsets_inside:
+            st.warning("Initial XY offset exceeds the final-position radius. "
+                       "Reduce offsets before running this terminal-heading test.")
+        probe_sig=(sig_for(cfg),spin_angle,spin_duration,spin_x,spin_y)
+        if do_spin and offsets_inside:
             probe_cfg=replace(cfg,duration=float(spin_duration))
             results,errors={},{}
             for design in CONTROLLERS:
                 try:
                     results[design]=simulate(
                         "point","a",design,probe_cfg,
-                        initial_pose=(0.0,0.0,-math.radians(spin_angle)))
+                        initial_pose=(spin_x,spin_y,-math.radians(spin_angle)))
                 except Exception as exc:
                     errors[design]=f"{type(exc).__name__}: {exc}"
             st.session_state.spin_probe_data=(probe_sig,results,errors)
@@ -915,7 +928,7 @@ with tab_control:
                     continue
                 run=results[design];metric=evaluate(run)
                 hspin=run.history
-                max_drift=float(np.max(np.hypot(hspin["x"],hspin["y"])))
+                max_drift=float(np.max(np.hypot(hspin["x"]-spin_x,hspin["y"]-spin_y)))
                 max_v=float(np.max(np.abs(hspin["v"])))
                 max_w=float(np.max(np.abs(hspin["omega"])))
                 is_spin=bool(metric["success"] and max_drift<=0.01
@@ -928,8 +941,9 @@ with tab_control:
                     "Rotates in place":is_spin,
                     "Note":run.failure or ("Timeout" if not metric["success"] else "")})
             st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
-            st.caption("Pass requires successful heading convergence with peak XY drift ≤1 cm, "
-                       "peak |v| ≤0.02 m/s and peak |omega| >0.05 rad/s. "
+            st.caption("Pass requires successful heading convergence with peak motion "
+                       "from initial XY ≤1 cm, peak |v| ≤0.02 m/s and "
+                       "peak |omega| >0.05 rad/s. "
                        "I.4 and II.3 may fail at the ex=0 singularity; guarded runs "
                        "use a modified inversion and are not exact SMC.")
             f=go.Figure()
