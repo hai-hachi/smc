@@ -213,7 +213,7 @@ with st.sidebar:
     with st.expander("Reaching-law saturation",expanded=False):
         reaching_saturation=st.checkbox("Add saturation switching term",value=False,
                                        key="reaching_saturation")
-        st.latex(r"\\dot{s}_i=-k_i s_i-\\eta_i\\,\\operatorname{sat}(s_i/\\phi_i)")
+        st.latex(r"\dot{s}_i=-k_i s_i-\eta_i\,\operatorname{sat}(s_i/\phi_i)")
         eta1=st.number_input("Switching gain eta1",min_value=0.0,max_value=20.0,
                               value=0.3,step=0.1,key="cfg_eta1",
                               disabled=not reaching_saturation)
@@ -337,7 +337,7 @@ with tab_setup:
                          y=dy+0.30*math.sin(heading),
                          ax=dx,ay=dy,axref="x",ayref="y",
                          text="",showarrow=True,arrowhead=3,
-                         arrowcolor=color,arrowwidth=2.4)
+                         arrowcolor=color,arrowwidth=1.0,arrowsize=0.75)
         label_x=dx+(-0.3 if name=="e" else 0.12)
         label_y=dy+(0.22 if name=="e" else -0.22 if name=="a" else 0.18)
         d.add_annotation(x=label_x,y=label_y,text=f"<b>{name}</b>",
@@ -402,8 +402,8 @@ with tab_setup:
             if any(k in failures for k in todo):
                 st.warning("Some runs raised execution errors; their cells are marked ERROR.")
             st.rerun()
-    st.caption("Path goal types: point is stationary pose regulation; square/circle are one-lap closed "
-               "paths; straight/sine are open paths. No endpoint-specific speed scaling is applied.")
+    st.caption("Path goal types: point is stationary pose regulation; circle is one-lap closed, "
+               "while straight/rectilinear/sine are open. No endpoint speed scaling is applied.")
 
 
 with tab_carrot:
@@ -428,7 +428,10 @@ with tab_carrot:
                 name="Discrete planner path",customdata=np.arange(len(path.xy)),
                 hovertemplate="Path point #%{customdata}<extra></extra>"))
     fig.add_trace(go.Scatter(x=[rx],y=[ry],mode="markers",
-                marker=dict(size=13,color="#2563EB",symbol="triangle-up"),name="Robot"))
+                 marker=dict(size=10,color="#2563EB",symbol="circle"),name="Robot"))
+    fig.add_annotation(x=rx+0.28*math.cos(th0),y=ry+0.28*math.sin(th0),
+        ax=rx,ay=ry,axref="x",ayref="y",showarrow=True,text="",
+        arrowhead=2,arrowsize=0.8,arrowwidth=1.0,arrowcolor="#2563EB")
     n_unique=len(path.xy)-1 if path.closed else len(path.xy)
     neighbor_ids=([max(0,carrot_i-1),carrot_i,min(len(path.xy)-1,carrot_i+1)]
                   if not path.closed else [(carrot_i-1)%n_unique,carrot_i%n_unique,(carrot_i+1)%n_unique])
@@ -500,8 +503,14 @@ with tab_trajectory:
     if inspecting is not None:
         hh=inspecting.history;i=int(np.argmin(np.abs(hh["t"]-inspect_t)))
         fig.add_trace(go.Scatter(x=[hh["x"][i]],y=[hh["y"][i]],mode="markers",
-            marker=dict(size=14,color=PALETTE[inspect_controller],symbol="triangle-up"),
+            marker=dict(size=10,color=PALETTE[inspect_controller],symbol="circle"),
             name=f"{nice(inspect_controller)} · current"))
+        fig.add_annotation(
+            x=float(hh["x"][i])+0.28*math.cos(float(hh["theta"][i])),
+            y=float(hh["y"][i])+0.28*math.sin(float(hh["theta"][i])),
+            ax=float(hh["x"][i]),ay=float(hh["y"][i]),axref="x",ayref="y",
+            showarrow=True,text="",arrowhead=2,arrowsize=0.8,
+            arrowwidth=1.0,arrowcolor=PALETTE[inspect_controller])
         fig.add_trace(go.Scatter(x=[hh["carrot_x"][i]],y=[hh["carrot_y"][i]],mode="markers",
             marker=dict(size=12,color="#F59E0B"),name="Carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
@@ -612,8 +621,35 @@ with tab_control:
                 st.caption(f"The angular command is undefined for D=0 "
                            f"(e_x=-1/lambda). Guard: |D| < {cfg.singular_guard:.4f}.")
         with d:
-            # Use identical numeric scales on both phase axes as requested,
-            # but keep distinct unit labels visible.
+            st.markdown("**Phase portrait axis controls**")
+            mode_col,ratio_col,auto_col=st.columns([2.3,1.6,1.2])
+            with mode_col:
+                phase_aspect=st.selectbox("Aspect ratio",
+                    ("Independent (free zoom)","Equal axes (1:1)","Custom Y:X ratio"),
+                    key="phase_aspect_mode")
+            with ratio_col:
+                phase_ratio=st.slider("Y:X scale ratio",0.1,10.0,1.0,0.1,
+                    disabled=phase_aspect!="Custom Y:X ratio",
+                    key="phase_aspect_ratio")
+            with auto_col:
+                st.write("")
+                if st.button("Autoscale all",key="phase_auto_button"):
+                    st.session_state.phase_zoom_reset=st.session_state.get("phase_zoom_reset",0)+1
+            zoom_reset=st.session_state.get("phase_zoom_reset",0)
+            phase_key_suffix=prefix+"-"+phase_aspect.replace(" ","-")+f"-{phase_ratio:.2f}-{zoom_reset}"
+            def draw_phase(fig,height,chart_name):
+                if phase_aspect=="Equal axes (1:1)":
+                    fig.update_yaxes(scaleanchor="x",scaleratio=1)
+                elif phase_aspect=="Custom Y:X ratio":
+                    fig.update_yaxes(scaleanchor="x",scaleratio=phase_ratio)
+                else:
+                    fig.update_yaxes(scaleanchor=None)
+                fig.update_xaxes(autorange=True)
+                fig.update_yaxes(autorange=True)
+                panel_plot(fig,height,False,key=f"{chart_name}-{phase_key_suffix}")
+            st.caption("Zoom or pan with Plotly controls. Independent mode permits separate "
+                       "horizontal and vertical scales; Autoscale resets the saved view.")
+
             phase=go.Figure()
             phase.add_trace(go.Scatter(x=h["ey"],y=np.degrees(h["etheta"]),
                 mode="lines",line=dict(color=PALETTE[inspect_controller],width=2),
@@ -629,9 +665,8 @@ with tab_control:
             phase.add_vline(x=0,line_dash="dot",line_color="#64748B")
             phase.update_layout(title="Robot-frame error phase portrait",
                 xaxis_title="e_y (m)",yaxis_title="e_theta (degrees)")
-            panel_plot(phase,425,True,key=f"phase-errors-{prefix}")
-            st.caption("Equal numeric axis scales are used for inspection; "
-                       "e_y (metres) and e_theta (degrees) are different physical units.")
+            draw_phase(phase,425,"phase-errors")
+            st.caption("The axes use different physical units: e_y is in metres and e_theta in degrees.")
             surf=go.Figure()
             surf.add_trace(go.Scatter(x=h["s1"],y=h["s2"],mode="lines",
                 line=dict(color="#2563EB",width=2),name="(s1(t), s2(t))"))
@@ -646,7 +681,7 @@ with tab_control:
             surf.add_vline(x=0,line_dash="dot",line_color="#64748B")
             surf.update_layout(title="Sliding-surface phase portrait",
                 xaxis_title="s1 (its own units)",yaxis_title="s2 (its own units)")
-            panel_plot(surf,425,True,key=f"phase-surfaces-{prefix}")
+            draw_phase(surf,425,"phase-surfaces")
             st.caption("The origin (0,0) is the intersection of the two sliding surfaces. "
                        "The amber dot follows the linked history slider.")
             for surface,gain in (("s1",cfg.k_d if inspect_controller.startswith("I") else
@@ -668,8 +703,13 @@ with tab_control:
                 if len(finite):
                     bounds=np.linspace(min(0,float(np.min(finite))),
                         max(0,float(np.max(finite))),100)
-                    f.add_trace(sample_line(bounds,-gain*bounds,
-                                 f"Ideal rate = -{gain:.2f} {surface}","#DC2626","dash"))
+                    ideal=-gain*bounds
+                    if cfg.reaching_saturation:
+                        j=1 if surface=="s1" else 2
+                        eta=getattr(cfg,f"eta{j}");phi=getattr(cfg,f"phi{j}")
+                        ideal=ideal-eta*np.clip(bounds/phi,-1.,1.)
+                    f.add_trace(sample_line(bounds,ideal,
+                                 f"Ideal reaching rate for {surface}","#DC2626","dash"))
                 if math.isfinite(float(rate[idx])):
                     f.add_trace(go.Scatter(x=[h[surface][idx]],y=[rate[idx]],
                         mode="markers",marker=dict(size=13,color="#F59E0B"),
@@ -680,10 +720,10 @@ with tab_control:
                 f.update_layout(title=f"Surface rate: d{surface}/dt versus {surface}",
                      xaxis_title=f"{surface} (surface units)",
                      yaxis_title=f"d{surface}/dt (surface units/s)")
-                panel_plot(f,360,True,key=f"phase-rate-{surface}-{prefix}")
-            st.caption("Rate estimates at carrot switches are omitted because the "
-                       "discrete reference jumps; the ideal red line is ds/dt=-ks "
-                       "on smooth reference intervals, not a measured guarantee.")
+                draw_phase(f,360,f"phase-rate-{surface}")
+            st.caption("Rate estimates at carrot switches are omitted because the reference jumps. "
+                       "The red line is the selected ideal law (-ks or -ks - eta sat(s/phi)) "
+                       "on smooth intervals, not a guarantee of physical tracking.")
 
 
 with tab_rmse:
