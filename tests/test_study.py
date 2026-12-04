@@ -27,20 +27,25 @@ class StudyGeometryTests(unittest.TestCase):
                     self.assertGreater(len(p.xy),100)
                     self.assertTrue(np.all(np.isfinite(p.kappa)))
 
-    def test_closed_paths_finish_at_start_with_same_heading(self):
-        for name in ("square","circle"):
-            p=make_path(name)
-            self.assertTrue(p.closed)
-            np.testing.assert_allclose(p.xy[0],p.xy[-1],atol=1e-7)
-            self.assertAlmostEqual(wrap(p.yaw[-1]-p.yaw[0]),0.,places=8)
-        for name in ("point","straight","sine"):
+    def test_only_circle_is_closed_and_returns_to_start(self):
+        p=make_path("circle")
+        self.assertTrue(p.closed)
+        np.testing.assert_allclose(p.xy[0],p.xy[-1],atol=1e-7)
+        self.assertAlmostEqual(wrap(p.yaw[-1]-p.yaw[0]),0.,places=8)
+        for name in ("point","straight","rectilinear","sine"):
             self.assertFalse(make_path(name).closed)
 
-    def test_square_has_exact_right_angle_and_finite_numeric_curvature(self):
-        p=make_path("square")
-        i=int(np.argmin(np.linalg.norm(p.xy-np.array([4.,0.]),axis=1)))
-        self.assertAlmostEqual(p.xy[i,0],4.,places=6)
-        self.assertAlmostEqual(p.xy[i,1],0.,places=6)
+    def test_rectilinear_open_step_geometry_and_corner_curvature(self):
+        p=make_path("rectilinear")
+        vertices=np.array([[0.,0.],[2.,0.],[2.,2.],[4.,2.],[4.,0.],[6.,0.]])
+        self.assertFalse(p.closed)
+        np.testing.assert_allclose(p.xy[0],vertices[0])
+        np.testing.assert_allclose(p.xy[-1],vertices[-1])
+        self.assertAlmostEqual(p.length,10.,places=6)
+        self.assertAlmostEqual(wrap(p.yaw[-1]),0.,places=8)
+        for vertex in vertices:
+            self.assertLess(float(np.min(np.linalg.norm(p.xy-vertex,axis=1))),1e-6)
+        i=int(np.argmin(np.linalg.norm(p.xy-np.array([2.,0.]),axis=1)))
         self.assertAlmostEqual(p.kappa[i],math.sqrt(2)/.05,delta=1e-4)
 
     def test_circle_curvature_and_start_pose(self):
@@ -120,6 +125,65 @@ class ControllerEquationTests(unittest.TestCase):
             with self.subTest(controller=name):
                 with self.assertRaisesRegex(SingularController,"D ="):
                     controller_command(name,c,(0.5,0.,0.),0.,0.,ref,_CommandMemory(),c.control_dt)
+
+    def test_saturated_reaching_matches_algebraic_ii2_and_ii4(self):
+        from smc_lab.study import _reaching_term
+        c=StudyConfig(reaching_saturation=True,eta1=.5,eta2=.9,
+                      phi1=.25,phi2=.4)
+        r=_reference(make_path("straight"),24,c.v_ref)
+        pose=(-.5,.25,.35)
+        for name in ("II.2","II.4"):
+            z=controller_command(name,c,pose,.2,-.1,r,_CommandMemory(),c.control_dt)
+            ex,ey,eth=z["ex"],z["ey"],z["eth"]
+            exdot=r.v*math.cos(eth)-z["v_cmd"]+z["w_cmd"]*ey
+            eydot=r.v*math.sin(eth)-z["w_cmd"]*ex
+            ethdot=r.omega-z["w_cmd"]
+            if name=="II.2":
+                R1,_=_reaching_term(ex,c.k_x,c.eta1,c.phi1,True)
+                R2,_=_reaching_term(eth+c.lam*ey,c.k_s,c.eta2,c.phi2,True)
+                self.assertAlmostEqual(exdot,-R1,places=9)
+                self.assertAlmostEqual(ethdot+c.lam*eydot,-R2,places=9)
+            else:
+                R1,_=_reaching_term(eth,c.k_theta,c.eta1,c.phi1,True)
+                R2,_=_reaching_term(ey+c.mu*ex,c.k_s,c.eta2,c.phi2,True)
+                self.assertAlmostEqual(ethdot,-R1,places=9)
+                self.assertAlmostEqual(eydot+c.mu*exdot,-R2,places=9)
+
+    def test_saturated_reaching_term_and_i3_total_derivative(self):
+        from smc_lab.study import _reaching_term
+        r,dr=_reaching_term(.05,2.,.6,.2,True)
+        self.assertAlmostEqual(r,.1+.15)
+        self.assertAlmostEqual(dr,2.+.6/.2)
+        r,dr=_reaching_term(.5,2.,.6,.2,True)
+        self.assertAlmostEqual(r,1.6)
+        self.assertAlmostEqual(dr,2.)
+        ref=_reference(make_path("straight"),30,.3)
+        c=StudyConfig(reaching_saturation=True,eta1=.3,eta2=.4)
+        z=controller_command("I.3",c,(-.7,.1,.3),.1,-.05,ref,_CommandMemory(),.01)
+        self.assertTrue(math.isfinite(z["vdot_cmd"]))
+        self.assertTrue(math.isfinite(z["w_cmd"]))
+
+    def test_guarded_singularity_requires_motor_limits(self):
+        with self.assertRaisesRegex(ValueError,"requires physical"):
+            StudyConfig(ignore_singularity=True).validate()
+        self.assertFalse(StudyConfig().ignore_singularity)
+        c=StudyConfig(ignore_singularity=True,limit_physical=True)
+        ref=_reference(make_path("straight"),0,.3)
+        for name in ("I.3","I.4","II.2","II.3"):
+            with self.subTest(controller=name):
+                x=.5 if name in ("I.3","II.2") else 0.
+                memory=_CommandMemory()
+                z=controller_command(name,c,(x,-1.,0.),0.,0.,ref,memory,c.control_dt)
+                self.assertTrue(math.isfinite(z["v_cmd"]))
+                self.assertTrue(math.isfinite(z["w_cmd"]))
+                self.assertGreater(memory.regularizations,0)
+
+    def test_singularity_override_records_events_in_sim(self):
+        cfg=StudyConfig(duration=.1,limit_physical=True,ignore_singularity=True, singular_guard=.5)
+        run=simulate("straight","c","II.3",cfg)
+        self.assertFalse(run.failure)
+        self.assertGreater(run.regularization_events,0)
+        self.assertEqual(evaluate(run)["regularization_events"],run.regularization_events)
 
     def test_rk4_with_equal_wheel_accelerations(self):
         z=(0.,0.,0.,0.,0.)
@@ -220,12 +284,12 @@ class SimulationEvaluationTests(unittest.TestCase):
     def test_stop_rule_requires_heading_and_one_lap(self):
         cfg=StudyConfig(duration=.15,pos_tolerance=100.,
                         heading_tolerance_deg=180.)
-        run=simulate("square","a","II.2",cfg)
+        run=simulate("circle","a","II.2",cfg)
         self.assertTrue(math.isnan(run.stop_time))
         self.assertFalse(evaluate(run)["success"])
 
     def test_no_endpoint_slowdown_in_reference(self):
-        for path_type in ("straight","square","circle","sine"):
+        for path_type in ("straight","rectilinear","circle","sine"):
             path=make_path(path_type)
             for idx in (0,len(path.xy)//2,len(path.xy)-1):
                 self.assertAlmostEqual(_reference(path,idx,0.3).v,0.3)

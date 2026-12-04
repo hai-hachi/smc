@@ -23,8 +23,8 @@ The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibil
 
 1. **Experiments** — A five-start-pose diagram above the 5 × 5 checkbox matrix; six renamed controller selections; surface/reaching gains; run selected cases or all 150 combinations.
 2. **Path & Carrot** — Inspect 5 cm points, carrot and curvature neighbors, lookahead circle and nominal reference rates with a linked history slider. Stable Plotly views preserve zoom while scrubbing.
-3. **Trajectory Inspector** — Gridded equal-scale overlay of all six trajectories, time-linked robot/carrot, goal radius, and T_s / RMSE / ISE. Path and starting position have separate dropdowns.
-4. **Controller Analysis** — Gridded error/velocity/surface histories, labeled singularity plots with guard lines, gridded equal-axis error and (s1,s2) phase portraits, origins and current slider-linked points, and observed-vs-ideal surface rates.
+3. **Trajectory Inspector** — Equal-scale overlay of the six trajectories, thinner direction arrows at the time-linked robot, goal radius, T_s / RMSE / ISE. Path and initial position have separate dropdowns.
+4. **Controller Analysis** — Gridded error/velocity/surface histories, singularity guards, and phase portraits with independent, equal or custom aspect ratios, zoom/pan and Autoscale. All phase plots show the current slider-linked point; red ideal rates reflect the selected reaching law.
 5. **RMSE & Convergence** — Goal distance, signed cross-track zone, cumulative RMSE, cumulative ISE, and settling time T_s (first valid terminal arrival). No common-time RMSE.
 6. **Final Summary** — Every one of 25 × 6 cells is split into three colored T_s/RMSE/ISE boxes; failed and unfinished runs retain partial scores with explicit status. Interactive selection grid opens the inspected run; rankings prioritize success count then T_s, RMSE, ISE.
 
@@ -34,7 +34,7 @@ The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibil
 |---|---|---|
 | Point | Stationary pose `(0,0,0)` | Distance and heading within tolerance |
 | Straight | 8 m open segment | Final endpoint/heading within tolerance |
-| Square | 4 m × 4 m with exact 90° corners | One lap and return to starting pose/heading |
+| Rectilinear | Open stepped line (0,0)→(2,0)→(2,2)→(4,2)→(4,0)→(6,0) | Final endpoint (6,0) and heading 0° within tolerance |
 | Circle | Radius 2 m, one complete loop | One lap and return to starting pose/heading |
 | Sine | 8 m in x with 0.75 m sinusoidal amplitude | Final endpoint/heading within tolerance |
 
@@ -62,7 +62,7 @@ The sample path's three-point signed circumcircle curvature is
 v_R=v_{\rm nom},\quad\omega_R=v_R\kappa_i.
 \]
 
-The default reference speed is **0.30 m/s**, with **no endpoint slowdown**. For the point pose only, `vR=omegaR=0`. At ideal sharp square corners, the three-point approximation has a large finite curvature: with 5 cm adjacent edges, approximately **28.28 1/m** and at 0.30 m/s approximately **8.49 rad/s**. These difficult references are retained rather than smoothed or silently modified.
+The default reference speed is **0.30 m/s**, with **no endpoint slowdown**. For the point pose only, `vR=omegaR=0`. At the four exact rectilinear 90° corners, the three-point approximation has a large finite curvature: with 5 cm adjacent edges, approximately **28.28 1/m** and at 0.30 m/s approximately **8.49 rad/s**. These difficult references are retained rather than smoothed or silently modified.
 
 **Important:** this is not identical to Nav2 RPP's commanded curvature. Pure Pursuit steering curvature comes from the robot-frame carrot position:
 
@@ -74,7 +74,14 @@ Nav2 Jazzy ordinarily searches a discrete path for a lookahead circle crossing a
 
 ## Controllers and singularities
 
-All six follow the **exponential** reaching law `s_dot = -k*s` with no saturation switching. Definitions and algebraic/differential input reconstructions follow the numbered sections in the LaTeX:
+All six use the **pure exponential** reaching law `s_dot = -k*s` by default.
+The new optional **saturation switching** mode uses
+`s_dot = -k*s - eta*sat(s/phi)` for each surface, with separately tunable
+`eta1, eta2, phi1, phi2`. The full piecewise derivative of the reaching
+term is included in the I.3 dynamic-velocity reconstruction between
+carrot switches. With saturation enabled this is an experimental
+extension beyond the purely exponential LaTeX derivation.
+Definitions and input reconstructions follow the numbered sections in the LaTeX:
 
 | Design | `s1` | `s2` | Input reconstruction | Mathematical concern |
 |---|---|---|---|---|
@@ -92,8 +99,14 @@ controller obeys the SCROBOT wheel envelope: wheel radius 0.05 m, separation
 0.42 m, 100 RPM per wheel (maximum wheel speed 0.5236 m/s), and 0–100 RPM
 in 0.25 s (approximately 2.0944 m/s² wheel acceleration). With the checkbox
 off, wheel velocity commands take effect without speed/acceleration saturation;
-the robot pose still integrates by 1 ms RK4. In either mode, singularity guards
-remain active: no division-by-zero epsilon is substituted.
+the robot pose still integrates by 1 ms RK4. By default, singularity checks
+remain strict and no artificial denominator is substituted. The **guarded
+continuation override** is available *only when physical limits are ON*.
+It replaces an inversion denominator with a signed `singular_guard` when its
+magnitude is too small, allowing the physically capped robot to continue.
+Sign crossings between updates are recorded as interventions. The summary
+shows each run's regularization count; these runs are no longer exact
+realizations of the originally derived SMC reaching laws.
 
 When the robot enters the **FINAL pose** tolerance (goal position within radius,
 body-frame terminal |e_x| and |e_y| within that radius, and |e_theta| within
@@ -102,6 +115,16 @@ the simulation immediately **sets v=omega=0, both wheel velocities to zero,
 and ends the run**. This is a terminal stop, not endpoint speed scaling.
 Changing goal tolerances affects the simulation's stopping time, so Streamlit
 clears stored runs and requires resimulation when those thresholds change.
+
+## Configuration save and load
+
+The sidebar contains **Save config (.json)** and **Load config** controls.
+Save downloads the validated simulation gains, enable/disable toggles,
+selected experiment cells, chosen controllers, and inspector selection.
+To load, upload that JSON file in the sidebar and press **Load config**.
+Loading invalidates previous simulated runs; run the experiments again to
+apply the restored settings. An older saved experiment labeled `square`
+is migrated to the new open `rectilinear` path.
 
 ## RMSE, ISE, and settling-time comparison
 

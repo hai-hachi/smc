@@ -20,7 +20,7 @@ except ImportError:  # the reference implementation remains functional without J
             return fn
         return identity
 
-PATHS = ("point", "straight", "square", "circle", "sine")
+PATHS = ("point", "straight", "rectilinear", "circle", "sine")
 STARTS = {
     "a": (-1.0, 0.0, 0.0),
     "b": (-2.0, 1.0, -5.0),
@@ -79,6 +79,12 @@ class StudyConfig:
     v_ref: float = 0.30
     lookahead: float = 0.60
     limit_physical: bool = False  # rated wheel speed / acceleration envelope
+    ignore_singularity: bool = False  # guarded denominator continuation; requires physical limits
+    reaching_saturation: bool = False  # -k*s - eta*sat(s/phi), default pure exponential
+    eta1: float = 0.3
+    eta2: float = 0.3
+    phi1: float = 0.2
+    phi2: float = 0.2
     pos_tolerance: float = 0.10
     heading_tolerance_deg: float = 5.0
     c_x: float = 1.0
@@ -107,6 +113,14 @@ class StudyConfig:
             raise ValueError("v_ref must be nonnegative")
         if not isinstance(self.limit_physical, bool):
             raise ValueError('limit_physical must be a boolean')
+        if not isinstance(self.ignore_singularity, bool) or not isinstance(self.reaching_saturation, bool):
+            raise ValueError('Controller toggles must be booleans')
+        if self.ignore_singularity and not self.limit_physical:
+            raise ValueError('Ignoring singularities requires physical wheel limits')
+        if not all(math.isfinite(x) and x >= 0.0 for x in (self.eta1,self.eta2)):
+            raise ValueError('Reaching switching gains must be nonnegative')
+        if not all(math.isfinite(x) and x > 0.0 for x in (self.phi1,self.phi2)):
+            raise ValueError('Reaching boundary layers must be positive')
         if self.mu == 0 or not math.isfinite(self.mu):
             raise ValueError("mu must be nonzero")
         if not 0 < self.heading_tolerance_deg <= 180:
@@ -152,6 +166,7 @@ class Run:
     limit_fraction: float = 0.0
     carrot_jumps: int = 0
     stop_time: float = math.nan
+    regularization_events: int = 0
 
 
 def _chord_resample(polyline: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
@@ -194,8 +209,10 @@ def make_path(kind: str, spacing: float = 0.05) -> PathData:
                         np.array([0.]), np.array([0.]), False)
     if kind == "straight":
         vertices = np.array([[0.,0.],[8.,0.]])
-    elif kind == "square":
-        vertices = np.array([[0.,0.],[4.,0.],[4.,4.],[0.,4.],[0.,0.]])
+    elif kind == "rectilinear":
+        # Open stepped polyline: _|¯|_ (four exact 90-degree turns).
+        # Start and finish have different positions; there is no lap.
+        vertices = np.array([[0.,0.],[2.,0.],[2.,2.],[4.,2.],[4.,0.],[6.,0.]])
     elif kind == "circle":
         # One actual discrete pose every <=5 cm of arc, not a 5 cm map grid.
         n = max(16, math.ceil(4*math.pi/spacing))
@@ -210,7 +227,7 @@ def make_path(kind: str, spacing: float = 0.05) -> PathData:
         arc_samples = np.linspace(0.,cum[-1],math.ceil(cum[-1]/spacing)+1)
         vertices = np.column_stack((np.interp(arc_samples,cum,dense[:,0]),
                                     np.interp(arc_samples,cum,dense[:,1])))
-    closed=kind in ("square","circle")
+    closed=kind == "circle"
     pts=_chord_resample(vertices,spacing,closed)
     ds=np.hypot(np.diff(pts[:,0]),np.diff(pts[:,1]))
     if np.min(ds)<=1e-9 or np.max(ds)>spacing+1e-8:
@@ -315,16 +332,45 @@ class SingularController(ArithmeticError):
 class _CommandMemory:
     vint: float = 0.0
     wint: float = 0.0
+    regularizations: int = 0
+
+
+def _reaching_term(s:float,k:float,eta:float,phi:float,enabled:bool) -> tuple[float,float]:
+    """Return R(s) and dR/ds for ds/dt = -R(s).
+
+    sat(z)=clip(z,-1,1); the derivative is piecewise, with the
+    interior slope selected at |z|==1 as a documented numerical convention.
+    """
+    if not enabled:
+        return k*s,k
+    z=s/phi
+    sat_value=clamp(z,-1.0,1.0)
+    slope=1.0/phi if abs(z)<1.0 else 0.0
+    return k*s+eta*sat_value,k+eta*slope
+
+
+def _safe_denominator(value:float,cfg:StudyConfig,memory:_CommandMemory,
+                      label:str) -> float:
+    """Regularize only in the opt-in physically limited experiment.
+
+    This is NOT the exact inverse reaching law near a singularity. Every
+    intervention is counted for the final experiment diagnostics.
+    """
+    if abs(value)>=cfg.singular_guard:
+        return value
+    if not cfg.ignore_singularity:
+        raise SingularController(label)
+    memory.regularizations+=1
+    return math.copysign(cfg.singular_guard,value if value != 0 else 1.0)
 
 
 def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,float],
                        v: float, w: float, ref: Ref, memory: _CommandMemory,
                        update_dt: float) -> dict[str,float]:
-    """Six exact .tex reaching laws; derivative channels integrated in software.
+    """Six surface inversions: exponential or explicit boundary-layer reaching.
 
-    Reference is held over an update interval. Nominal dot(vR), dot(wR)
-    are zero inside that interval; instantaneous carrot changes invalidate
-    classical differentiation there. Motor tracking changes reaching dynamics.
+    Reference vR,omegaR are held over each control interval. The switching
+    law is optional and extends the equations of docs/smc_math.tex.
     """
     ex,ey,eth=_error(*pose,ref.x,ref.y,ref.heading)
     vr,wr=ref.v,ref.omega
@@ -333,58 +379,67 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
     deth=wr-w
     Fx=-vr*wr*math.sin(eth)+2*vr*w*math.sin(eth)-w*w*ex
     Fy=vr*wr*math.cos(eth)-2*vr*w*math.cos(eth)+w*v-w*w*ey
-    s1=s2=0.;dcv=dcw=0.; method="direct"
+    s1=s2=0.;dcv=dcw=0.;method="direct"
+    def reach1(val,k):
+        return _reaching_term(val,k,cfg.eta1,cfg.phi1,cfg.reaching_saturation)
+    def reach2(val,k):
+        return _reaching_term(val,k,cfg.eta2,cfg.phi2,cfg.reaching_saturation)
     if name=="I.3":
-        s1=dex+cfg.c_x*ex; s2=eth+cfg.lam*ey
-        D=1+cfg.lam*ex
-        if abs(D)<cfg.singular_guard:raise SingularController("D = 1 + lambda*e_x near zero")
-        wc=(wr+cfg.lam*vr*math.sin(eth)+cfg.k_a*s2)/D
-        # Total derivative of the algebraically assigned angular channel.
-        # Use the exact reaching identity dot(s2)=-k_a*s2 on each smooth segment.
-        dw_alg=(cfg.lam*vr*math.cos(eth)*deth-cfg.k_a**2*s2
-                -cfg.lam*wc*dex)/D
-        dcv=Fx+ey*dw_alg+cfg.c_x*dex+cfg.k_d*s1
+        s1=dex+cfg.c_x*ex;s2=eth+cfg.lam*ey
+        r1,_=reach1(s1,cfg.k_d);r2,dr2=reach2(s2,cfg.k_a)
+        D=_safe_denominator(1+cfg.lam*ex,cfg,memory,
+                            "D = 1 + lambda*e_x near zero")
+        wc=(wr+cfg.lam*vr*math.sin(eth)+r2)/D
+        # d(r2)/dt = -(dR2/ds2)*r2 on each smooth segment.
+        dw_alg=(cfg.lam*vr*math.cos(eth)*deth-dr2*r2-cfg.lam*wc*dex)/D
+        dcv=Fx+ey*dw_alg+cfg.c_x*dex+r1
         memory.vint+=dcv*update_dt
         if cfg.limit_physical:
             memory.vint=clamp(memory.vint,-WHEEL_MAX_MPS,WHEEL_MAX_MPS)
-        vc=memory.vint; method="integrated v_dot; direct omega"
+        vc=memory.vint;method="integrated v_dot; direct omega"
     elif name=="I.4":
         s1=dey+cfg.c_y*ey;s2=eth+cfg.lam*ex
-        if abs(ex)<cfg.singular_guard:raise SingularController("e_x near zero in omega_dot / e_x")
-        dcw=(Fy+cfg.c_y*dey+cfg.k_d*s1)/ex
+        r1,_=reach1(s1,cfg.k_d);r2,_=reach2(s2,cfg.k_a)
+        D=_safe_denominator(ex,cfg,memory,"e_x near zero in omega_dot / e_x")
+        dcw=(Fy+cfg.c_y*dey+r1)/D
         memory.wint+=dcw*update_dt
         if cfg.limit_physical:
             memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
                               2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
-        vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+cfg.k_a*s2/cfg.lam
+        vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+r2/cfg.lam
         method="direct v; integrated omega_dot"
     elif name=="I.5":
-        s1=deth+cfg.c_theta*eth; s2=ex+cfg.mu*ey
-        dcw=cfg.c_theta*deth+cfg.k_d*s1
+        s1=deth+cfg.c_theta*eth;s2=ex+cfg.mu*ey
+        r1,_=reach1(s1,cfg.k_d);r2,_=reach2(s2,cfg.k_a)
+        dcw=cfg.c_theta*deth+r1
         memory.wint+=dcw*update_dt
         if cfg.limit_physical:
             memory.wint=clamp(memory.wint,-2*WHEEL_MAX_MPS/WHEEL_BASE_M,
                               2*WHEEL_MAX_MPS/WHEEL_BASE_M)
         wc=memory.wint
-        vc=vr*(math.cos(eth)+cfg.mu*math.sin(eth))+(ey-cfg.mu*ex)*wc+cfg.k_a*s2
+        vc=vr*(math.cos(eth)+cfg.mu*math.sin(eth))+(ey-cfg.mu*ex)*wc+r2
         method="direct v; integrated omega_dot"
     elif name=="II.2":
-        s1=ex; s2=eth+cfg.lam*ey
-        D=1+cfg.lam*ex
-        if abs(D)<cfg.singular_guard:raise SingularController("D = 1 + lambda*e_x near zero")
-        wc=(wr+cfg.lam*vr*math.sin(eth)+cfg.k_s*s2)/D
-        vc=vr*math.cos(eth)+ey*wc+cfg.k_x*ex
+        s1=ex;s2=eth+cfg.lam*ey
+        r1,_=reach1(s1,cfg.k_x);r2,_=reach2(s2,cfg.k_s)
+        D=_safe_denominator(1+cfg.lam*ex,cfg,memory,
+                            "D = 1 + lambda*e_x near zero")
+        wc=(wr+cfg.lam*vr*math.sin(eth)+r2)/D
+        vc=vr*math.cos(eth)+ey*wc+r1
     elif name=="II.3":
         s1=ey;s2=eth+cfg.lam*ex
-        if abs(ex)<cfg.singular_guard:raise SingularController("e_x near zero in omega / e_x")
-        wc=(vr*math.sin(eth)+cfg.k_y*ey)/ex
-        vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+cfg.k_s*s2/cfg.lam
+        r1,_=reach1(s1,cfg.k_y);r2,_=reach2(s2,cfg.k_s)
+        D=_safe_denominator(ex,cfg,memory,"e_x near zero in omega / e_x")
+        wc=(vr*math.sin(eth)+r1)/D
+        vc=vr*math.cos(eth)+wr/cfg.lam+(ey-1/cfg.lam)*wc+r2/cfg.lam
     elif name=="II.4":
         s1=eth;s2=ey+cfg.mu*ex
-        wc=wr+cfg.k_theta*eth
-        vc=vr*math.cos(eth)+vr*math.sin(eth)/cfg.mu+(ey-ex/cfg.mu)*wc+cfg.k_s*s2/cfg.mu
-    else:raise ValueError(f"Unknown controller {name}")
+        r1,_=reach1(s1,cfg.k_theta);r2,_=reach2(s2,cfg.k_s)
+        wc=wr+r1
+        vc=vr*math.cos(eth)+vr*math.sin(eth)/cfg.mu+(ey-ex/cfg.mu)*wc+r2/cfg.mu
+    else:
+        raise ValueError(f"Unknown controller {name}")
     if not all(math.isfinite(a) for a in (vc,wc,s1,s2,dcv,dcw)):
         raise SingularController("Nonfinite algebraic or integrated controller output")
     return dict(v_cmd=vc,w_cmd=wc,s1=s1,s2=s2,ex=ex,ey=ey,eth=eth,
@@ -433,6 +488,7 @@ def simulate(path_name: str, start: str, controller: str,
     prev_carrot=-1
     last_inversion=None
     carrot_jumps=0
+    sign_crossings=0
     limit_count=0; control_count=0
     control_steps=int(round(cfg.control_dt/cfg.dt))
     log_steps=int(round(cfg.log_dt/cfg.dt))
@@ -501,7 +557,9 @@ def simulate(path_name: str, start: str, controller: str,
                     denominator=(1.0+cfg.lam*current_ex if controller in ("I.3","II.2")
                                  else current_ex)
                     if last_inversion is not None and last_inversion*denominator < 0:
-                        raise SingularController("Singular denominator sign crossed between control updates")
+                        if not cfg.ignore_singularity:
+                            raise SingularController("Singular denominator sign crossed between control updates")
+                        sign_crossings+=1
                     last_inversion=denominator
                 current_cmd=controller_command(controller,cfg,(x,y,theta),v,w,car,
                                                command_memory,cfg.control_dt)
@@ -557,7 +615,8 @@ def simulate(path_name: str, start: str, controller: str,
                {k:np.asarray(v,dtype=np.float64) for k,v in hist.items()},
                {k:np.asarray(v,dtype=np.float32) for k,v in full.items()},
                failure,failure_time,current_cmd["command_type"],
-               limit_count/max(1,control_count),carrot_jumps,stop_time)
+               limit_count/max(1,control_count),carrot_jumps,stop_time,
+               command_memory.regularizations+sign_crossings)
 
 
 def evaluate(run: Run, position_tolerance:float|None=None,
@@ -595,6 +654,7 @@ def evaluate(run: Run, position_tolerance:float|None=None,
             "failure":run.failure,"post_success_failure":bool(success and run.failure),
             "ise_m2s":integral,"settling_s":duration if success else math.nan,
             "carrot_jumps":run.carrot_jumps,
+            "regularization_events":run.regularization_events,
             "limited_pct":100*run.limit_fraction}
 
 
