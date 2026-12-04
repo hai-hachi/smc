@@ -24,6 +24,18 @@ class FinalHeadingTests(unittest.TestCase):
                 self.assertLess(float(np.max(np.hypot(rr.history["x"],rr.history["y"]))),1e-6)
                 self.assertGreater(float(np.max(np.abs(rr.history["omega"]))),.05)
 
+    def test_four_can_spin_with_physical_motor_limits_enabled(self):
+        cfg=StudyConfig(duration=8.,limit_physical=True,
+                        stationary_goal_reference=True)
+        for code in ("I.3","I.5","II.2","II.4"):
+            with self.subTest(code=code):
+                rr=simulate("point","a",code,cfg,
+                            initial_pose=(0.,0.,-math.pi/4))
+                self.assertTrue(evaluate(rr)["success"],msg=(code,rr.failure))
+                self.assertLess(float(np.max(np.abs(rr.history["v"]))),1e-5)
+                self.assertLess(float(np.max(np.hypot(
+                    rr.history["x"],rr.history["y"]))),1e-5)
+
     def test_lateral_inversions_are_singular_at_exact_goal(self):
         cfg=StudyConfig(duration=6.,stationary_goal_reference=True)
         for code in ("I.4","II.3"):
