@@ -487,8 +487,8 @@ def simulate(path_name: str, start: str, controller: str,
     path=make_path(path_name,cfg.path_spacing)
     x,y,theta=start_pose(path,start)
     if initial_pose is not None:
-        if path_name!="point" or len(initial_pose)!=3 or not all(math.isfinite(z) for z in initial_pose):
-            raise ValueError("initial_pose is only supported for a finite 3D stationary point-goal probe")
+        if len(initial_pose)!=3 or not all(math.isfinite(z) for z in initial_pose):
+            raise ValueError("initial_pose must be a finite (x,y,theta) tuple")
         x,y,theta=map(float,initial_pose)
     state=(x,y,theta,0.0,0.0)
     command_memory=_CommandMemory()
@@ -562,7 +562,8 @@ def simulate(path_name: str, start: str, controller: str,
             current_cmd.update(v_cmd=0.0,w_cmd=0.0,
                                vdot_cmd=0.0,wdot_cmd=0.0)
         if not goal_ok and step%control_steps==0 and step<max_steps:
-            idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
+            idx=(len(path.xy)-1 if stationary_goal_active else
+                 _carrot_index(path,x,y,nearest_segment,cfg.lookahead))
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
             prev_carrot=idx
