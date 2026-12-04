@@ -20,6 +20,12 @@ class SurfaceManifoldTests(unittest.TestCase):
                 else:
                     error=y+mu*x
                 self.assertAlmostEqual(error,0.0,places=10,msg=controller)
+                self.assertAlmostEqual(p.y_coefficient*(y-p.slope*x),0.,places=10)
+                # Exact projected saturation boundaries: s2=+-phi2.
+                for sign in (-1.,1.):
+                    yedge=p.slope*x+sign*0.35/abs(p.y_coefficient)
+                    self.assertAlmostEqual(
+                        abs(p.y_coefficient*(yedge-p.slope*x)),0.35,places=10)
                 self.assertEqual(p.y_degrees,controller in ("I.3","II.2","I.4","II.3"))
 
     def test_surface_bands_are_only_visible_with_saturation(self):
