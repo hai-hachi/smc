@@ -26,7 +26,7 @@ STARTS = {
     "b": (-2.0, 1.0, -5.0),
     "c": (0.0, 1.0, 15.0),
     "d": (-2.0, -1.0, -135.0),
-    "e": (-1.0, 0.0, 180.0),
+    "e": (0.0, 0.0, 180.0),
 }
 START_LABELS = {
     "a": "x offset",
@@ -87,6 +87,9 @@ class StudyConfig:
     phi2: float = 0.2
     pos_tolerance: float = 0.10
     heading_tolerance_deg: float = 5.0
+    initial_heading: bool = False  # one-shot alignment to carrot bearing
+    k_initial: float = 3.0
+    initial_heading_tolerance_deg: float = 5.0
     terminal_heading: bool = False  # optional hard switch inside final position radius
     k_h: float = 3.0  # independent final heading reaching gain
     c_x: float = 1.0
@@ -106,13 +109,17 @@ class StudyConfig:
     def validate(self) -> "StudyConfig":
         for key in ("dt", "control_dt", "duration", "path_spacing", "lookahead", "pos_tolerance",
                     "c_x", "c_y", "c_theta", "lam", "k_d", "k_a", "k_x", "k_y",
-                    "k_theta", "k_s", "k_h", "singular_guard", "log_dt"):
+                    "k_theta", "k_s", "k_h", "k_initial", "singular_guard", "log_dt"):
             if not math.isfinite(getattr(self, key)) or getattr(self, key) <= 0:
                 raise ValueError(f"{key} must be finite and positive")
         if not 0 < self.path_spacing <= 0.05 + 1e-10:
             raise ValueError("Study fixes path pose resolution to <= 0.05 m")
         if self.v_ref < 0 or not math.isfinite(self.v_ref):
             raise ValueError("v_ref must be nonnegative")
+        if not isinstance(self.initial_heading, bool):
+            raise ValueError('initial_heading must be a boolean')
+        if not 0 < self.initial_heading_tolerance_deg <= 180:
+            raise ValueError('Initial heading tolerance must lie in (0,180] degrees')
         if not isinstance(self.terminal_heading, bool):
             raise ValueError('terminal_heading must be a boolean')
         if not isinstance(self.limit_physical, bool):
@@ -509,7 +516,7 @@ def simulate(path_name: str, start: str, controller: str,
     full={k:[] for k in fine_keys}
     keys=("t","x","y","theta","v","omega","v_cmd","omega_cmd","vR","omegaR",
           "kappaR","kappaPP","ex","ey","etheta","exdot","eydot","ethetadot",
-          "s1","s2","terminal_active","s_h","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
+          "s1","s2","initial_active","s_initial","terminal_active","s_h","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
           "heading_distance","progress","carrot_index","carrot_x","carrot_y",
           "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
     hist={k:[] for k in keys}
@@ -522,6 +529,8 @@ def simulate(path_name: str, start: str, controller: str,
                      ethdot=math.nan,vdot_cmd=0.,wdot_cmd=0.,command_type="")
     a_l=a_r=0.0; limited=False;jump_now=0
     terminal_active=False
+    initial_pending=cfg.initial_heading
+    initial_active=False
     for step in range(max_steps+1):
         t=step*cfg.dt
         x,y,theta,ul,ur=state
@@ -556,21 +565,56 @@ def simulate(path_name: str, start: str, controller: str,
                                vdot_cmd=0.0,wdot_cmd=0.0)
         if not goal_ok and step%control_steps==0 and step<max_steps:
             was_terminal=terminal_active
+            was_initial=initial_active
             terminal_active=bool(cfg.terminal_heading and position_ready)
+            # Terminal alignment takes precedence if already at the final position.
+            if terminal_active:
+                initial_pending=False
+            candidate_idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
+            initial_bearing=None
+            if initial_pending:
+                cx,cy=map(float,path.xy[candidate_idx])
+                dx_i,dy_i=cx-x,cy-y
+                if math.hypot(dx_i,dy_i)<=1e-9:
+                    initial_pending=False  # no bearing exists at a coincident carrot
+                else:
+                    initial_bearing=math.atan2(dy_i,dx_i)
+                    initial_error=wrap(initial_bearing-theta)
+                    # First stop rotation within the initial heading tolerance.
+                    # Physical wheels must settle before approach takes over.
+                    aligned=abs(initial_error)<=math.radians(cfg.initial_heading_tolerance_deg)
+                    stopped=not cfg.limit_physical or max(abs(ul),abs(ur))<=1e-8
+                    if aligned and stopped:
+                        initial_pending=False
+            initial_active=initial_pending
+            if was_initial and not initial_active:
+                command_memory.vint=v
+                command_memory.wint=w
+                last_inversion=None
             if was_terminal and not terminal_active:
                 # Return to approach if residual motion carries us outside the radius.
                 # Reinitialize only the integrated velocities; keep diagnostic counts.
                 command_memory.vint=v
                 command_memory.wint=w
                 last_inversion=None
-            idx=(len(path.xy)-1 if terminal_active else
-                 _carrot_index(path,x,y,nearest_segment,cfg.lookahead))
+            idx=len(path.xy)-1 if terminal_active else candidate_idx
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
             prev_carrot=idx
-            car=_reference(path,idx,0.0 if terminal_active else cfg.v_ref)
+            car=_reference(path,idx,0.0 if (terminal_active or initial_active) else cfg.v_ref)
+            if initial_active:
+                car=Ref(idx,car.x,car.y,initial_bearing,0.,0.,0.)
             try:
-                if terminal_active:
+                if initial_active:
+                    ex_i,ey_i,sh_i=_error(x,y,theta,car.x,car.y,car.heading)
+                    # Zero angular target once aligned; do not switch to the main
+                    # controller until physical wheel motion has stopped.
+                    wc=0.0 if abs(sh_i)<=math.radians(cfg.initial_heading_tolerance_deg) else cfg.k_initial*sh_i
+                    current_cmd=dict(v_cmd=0.,w_cmd=wc,s1=math.nan,s2=math.nan,
+                        ex=ex_i,ey=ey_i,eth=sh_i,
+                        exdot=-v+w*ey_i,eydot=-w*ex_i,ethdot=-w,
+                        vdot_cmd=0.,wdot_cmd=0.,command_type="initial heading SMC")
+                elif terminal_active:
                     vc,wc,sh=terminal_heading_command(theta,end_goal_heading,cfg)
                     # No original two-surface inversion in terminal mode (including
                     # singular e_x-based designs). Keep its diagnostics separate.
@@ -627,7 +671,8 @@ def simulate(path_name: str, start: str, controller: str,
                 signed_track=((x-a_xy[0])*(-segdy)+(y-a_xy[1])*segdx)/math.hypot(segdx,segdy)
             values=(t,x,y,theta,v,w,current_cmd["v_cmd"],current_cmd["w_cmd"],
                     car.v,car.omega,car.curvature,kpp,ex,ey,eth,dex,dey,deth,
-                    current_cmd["s1"],current_cmd["s2"],terminal_active,
+                    current_cmd["s1"],current_cmd["s2"],initial_active,
+                    eth if initial_active else math.nan,terminal_active,
                     goal_eth if terminal_active else math.nan,current_cmd["vdot_cmd"],
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
                     car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)

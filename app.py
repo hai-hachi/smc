@@ -94,6 +94,8 @@ CONFIG_WIDGET_KEYS = {
     "duration":"cfg_duration","v_ref":"cfg_v_ref",
     "lookahead":"cfg_lookahead","pos_tolerance":"cfg_pos_tol",
     "heading_tolerance_deg":"cfg_heading_tol","terminal_heading":"cfg_terminal_heading",
+    "initial_heading":"cfg_initial_heading","k_initial":"cfg_k_initial",
+    "initial_heading_tolerance_deg":"cfg_initial_heading_tol",
     "k_h":"cfg_k_h","c_x":"cfg_cx",
     "c_y":"cfg_cy","c_theta":"cfg_cth","lam":"cfg_lam",
     "mu":"cfg_mu","k_d":"cfg_kd","k_a":"cfg_ka",
@@ -189,6 +191,13 @@ with st.sidebar:
         st.caption("At the final pose, stop the robot immediately (v=ω=0). "
                    "Closed paths also require 98.5% of a lap. "
                    "Changing tolerances requires resimulation.")
+    with st.expander("Initial heading SMC",expanded=True):
+        initial_heading=st.checkbox("Enable initial heading SMC",value=False,key="cfg_initial_heading",
+            help="Rotate toward the initial carrot bearing before activating the selected controller. Runs only once.")
+        k_initial=st.number_input("Initial heading gain",min_value=0.1,max_value=12.,value=3.,step=0.1,key="cfg_k_initial",disabled=not initial_heading)
+        initial_yaw_tol=st.slider("Initial heading tolerance (degrees)",1.,45.,5.,1.,key="cfg_initial_heading_tol",disabled=not initial_heading)
+        st.latex(r"s_i=\operatorname{wrap}(\operatorname{atan2}(y_C-y,x_C-x)-\theta),\quad v=0,\quad\omega=k_i s_i")
+        st.caption("Switches once aligned (and wheels stopped if physical limits are on). Skips a coincident carrot; terminal mode has priority at the final position.")
     with st.expander("Terminal heading SMC",expanded=True):
         terminal_heading=st.checkbox("Enable terminal heading SMC",value=False,key="cfg_terminal_heading",
             help="Hard-switch to v=0 and omega=k_h*final heading error inside the final position radius. Closed paths must complete the required lap.")
@@ -244,6 +253,7 @@ cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
                 eta1=eta1,eta2=eta2,phi1=phi1,phi2=phi2,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
                 terminal_heading=terminal_heading,k_h=k_h,
+                initial_heading=initial_heading,k_initial=k_initial,initial_heading_tolerance_deg=initial_yaw_tol,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
                 k_d=kd,k_a=ka,k_x=kx,k_y=ky,k_theta=kth,k_s=ks,
                 singular_guard=guard)
@@ -357,7 +367,7 @@ with tab_setup:
     d.update_xaxes(range=[-2.8,1.1])
     d.update_yaxes(range=[-1.5,1.5])
     panel_plot(d,345,True,key="initial-pose-diagram")
-    st.caption("a and e share the same x/y position but face opposite directions. "
+    st.caption("e starts at the path origin facing backwards (180°). "
                "Arrows show their initial headings relative to the path tangent.")
     colA,colB,colC=st.columns([1,1,4])
     colA.button("Select all 25",on_click=select_all,args=(True,),use_container_width=True)
@@ -371,7 +381,7 @@ with tab_setup:
         for i,c in enumerate(STARTS):
             with columns[i+1]:st.checkbox(f"{p}/{c}",key=f"exp_{p}_{c}",label_visibility="collapsed")
     st.caption("a: x=-1 m; b: x=-2, y=+1, θ=-5°; c: y=+1, θ=+15°; "
-               "d: x=-2, y=-1, θ=-135°; e: x=-1, θ=180°")
+               "d: x=-2, y=-1, θ=-135°; e: x=0, y=0, θ=180°")
     st.subheader("LaTeX controller selection")
     left,right=st.columns(2)
     for parent,controls in ((left,CONTROLLERS[:3]),(right,CONTROLLERS[3:])):
@@ -464,8 +474,12 @@ with tab_carrot:
     c1,c2,c3,c4=st.columns(4)
     c1.metric("Carrot waypoint",f"#{carrot_i}")
     c2.metric("Three-point curvature",f"{path.kappa[carrot_i]:+.3f} 1/m")
-    c3.metric("Nominal linear vR",f"{0. if inspect_path=='point' else cfg.v_ref:.3f} m/s")
-    c4.metric("Nominal angular ωR",f"{path.kappa[carrot_i]*(0. if inspect_path=='point' else cfg.v_ref):+.3f} rad/s")
+    shown_v=float(h["vR"][i]) if h is not None else (0. if inspect_path=="point" else cfg.v_ref)
+    shown_w=float(h["omegaR"][i]) if h is not None else path.kappa[carrot_i]*shown_v
+    c3.metric("Active reference vR",f"{shown_v:.3f} m/s")
+    c4.metric("Active reference ωR",f"{shown_w:+.3f} rad/s")
+    if h is not None and bool(h["initial_active"][i]):
+        st.caption("Initial heading SMC uses the robot-to-carrot bearing, not the path tangent.")
     st.caption("The selected carrot is an **existing discrete waypoint** (no interpolation). "
                "Its tangent and curvature come from the point and its two neighbors. "
                "This is a controlled Nav2-inspired experiment, not an exact RPP carrot copy.")
@@ -557,8 +571,11 @@ with tab_trajectory:
         ec4.metric("Current v",f"{float(hh['v'][k]):+.3f} m/s")
         ec5.metric("Current omega",f"{float(hh['omega'][k]):+.3f} rad/s")
         terminal_now=bool(hh["terminal_active"][k])
-        if cfg.terminal_heading:
-            st.caption("Active mode: "+("Terminal heading SMC" if terminal_now else "Original SMC"))
+        initial_now=bool(hh["initial_active"][k])
+        if cfg.terminal_heading or cfg.initial_heading:
+            st.caption("Active mode: "+("Initial heading SMC" if initial_now else "Terminal heading SMC" if terminal_now else "Original SMC"))
+        if initial_now:
+            st.info(f"Initial carrot-bearing error: {math.degrees(float(hh['s_initial'][k])):+.2f}°; translation commanded to zero.")
         if pos_ready and not heading_ready:
             if k==len(hh["t"])-1 and inspecting.failure:
                 st.warning("Final position is within tolerance but heading was not "
@@ -599,6 +616,9 @@ with tab_control:
         st.caption(f"Final command type: {inspecting.command_type or 'direct velocity commands'}. "
                    "Physical wheel speed/acceleration limiting is "
                    + ("ON." if cfg.limit_physical else "OFF; singularity guards remain active."))
+        if cfg.initial_heading:
+            st.latex(r"s_i=\operatorname{wrap}(\operatorname{atan2}(y_C-y,x_C-x)-\theta),\quad v_c=0,\quad\omega_c=k_i s_i")
+            st.caption("Initial heading mode runs only once; original surfaces are not enforced while aligning.")
         if cfg.terminal_heading:
             st.latex(r"s_h=\operatorname{wrap}(\theta_g-\theta),\qquad \dot s_h=-k_hs_h,\qquad v_c=0,\quad\omega_c=k_hs_h")
             st.caption("Original surfaces are not enforced during terminal mode; their histories are blank during that interval.")
@@ -622,13 +642,15 @@ with tab_control:
                 f.add_trace(sample_line(h["t"],h[key],label,color,
                             "dot" if key.endswith("_cmd") else None))
             f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
-            if cfg.terminal_heading:
-                active=np.asarray(h["terminal_active"],dtype=bool)
-                starts=np.flatnonzero(active & ~np.r_[False,active[:-1]])
-                ends=np.flatnonzero(active & ~np.r_[active[1:],False])
-                for j,(lo,hi) in enumerate(zip(starts,ends)):
-                    f.add_vrect(x0=float(h["t"][lo]),x1=float(h["t"][min(hi+1,len(active)-1)]),
-                        fillcolor="#0D9488",opacity=.12,line_width=0,annotation_text="Terminal SMC" if j==0 else None)
+            for enabled,field,color,label in ((cfg.initial_heading,"initial_active","#D97706","Initial SMC"),
+                                               (cfg.terminal_heading,"terminal_active","#0D9488","Terminal SMC")):
+                if enabled:
+                    active=np.asarray(h[field],dtype=bool)
+                    starts=np.flatnonzero(active & ~np.r_[False,active[:-1]])
+                    ends=np.flatnonzero(active & ~np.r_[active[1:],False])
+                    for j,(lo,hi) in enumerate(zip(starts,ends)):
+                        f.add_vrect(x0=float(h["t"][lo]),x1=float(h["t"][min(hi+1,len(active)-1)]),
+                            fillcolor=color,opacity=.12,line_width=0,annotation_text=label if j==0 else None)
             f.update_layout(xaxis_title="t (s)",yaxis_title="Velocities (mixed units)")
             panel_plot(f,key=f"velocity-{prefix}")
             f=go.Figure()
@@ -641,6 +663,8 @@ with tab_control:
             f=go.Figure()
             f.add_trace(sample_line(h["t"],h["s1"],"Sliding surface s1","#2563EB"))
             f.add_trace(sample_line(h["t"],h["s2"],"Sliding surface s2","#9333EA"))
+            if cfg.initial_heading:
+                f.add_trace(sample_line(h["t"],h["s_initial"],"Initial bearing surface s_i (rad)","#D97706"))
             if cfg.terminal_heading:
                 f.add_trace(sample_line(h["t"],h["s_h"],"Terminal heading surface s_h (rad)","#0D9488"))
             f.add_hline(y=0,line_dash="dot",line_color="#64748B")
@@ -758,12 +782,16 @@ with tab_control:
             phase.add_trace(go.Scatter(
                 x=span,y=manifold_y,mode="lines",name="Exact manifold: s2 = 0",
                 line=dict(color="#16A34A",dash="dash",width=2.7)))
-            original=~np.asarray(h["terminal_active"],dtype=bool)
+            initial_mask=np.asarray(h["initial_active"],dtype=bool)
+            terminal_mask=np.asarray(h["terminal_active"],dtype=bool)
+            original=~(initial_mask | terminal_mask)
             phase.add_trace(go.Scatter(
                 x=np.where(original,xval,np.nan),y=np.where(original,yval,np.nan),mode="lines",name="Observed robot errors (original SMC)",
                 line=dict(color=PALETTE[inspect_controller],width=2)))
+            if cfg.initial_heading:
+                phase.add_trace(go.Scatter(x=np.where(initial_mask,xval,np.nan),y=np.where(initial_mask,yval,np.nan),mode="lines",name="Initial heading mode",line=dict(color="#D97706",width=2,dash="dot")))
             if cfg.terminal_heading:
-                phase.add_trace(go.Scatter(x=np.where(~original,xval,np.nan),y=np.where(~original,yval,np.nan),mode="lines",name="Terminal heading mode",line=dict(color="#0D9488",width=2,dash="dot")))
+                phase.add_trace(go.Scatter(x=np.where(terminal_mask,xval,np.nan),y=np.where(terminal_mask,yval,np.nan),mode="lines",name="Terminal heading mode",line=dict(color="#0D9488",width=2,dash="dot")))
             phase.add_trace(go.Scatter(
                 x=[0],y=[0],mode="markers",name="Error origin",
                 marker=dict(size=10,color="#0D9488",symbol="cross")))
