@@ -146,6 +146,55 @@ Loading invalidates previous simulated runs; run the experiments again to
 apply the restored settings. An older saved experiment labeled `square`
 is migrated to the new open `rectilinear` path.
 
+## Heading convergence and genuine in-place turning
+
+**A final-pose stop includes both position and heading.** While the final
+position tolerance is satisfied but heading is not, the controller continues.
+Previously the discrete-path carrot still supplied a nonzero nominal speed
+`vR` (default 0.30 m/s), so the robot was not expected to spin in place.
+
+The **Use stationary final-pose reference for heading correction** checkbox
+(default ON) latches a stationary target after final-position tolerance is
+reached: `xR,yR,thetaR` become the final goal and `vR=omegaR=0`.
+For the circle, lap progress must already exceed 98.5%. This **changes the
+reference**, not any of the six controller laws, and is not a
+distance-to-goal velocity scaling, a forced `v=0` command, or an
+additional rotate-to-heading controller. If position drifts after switching,
+the fixed goal remains the reference; this can reveal unstable/unsuitable
+controllers. Switch this option OFF to retain the original moving-carrot
+experiment for comparison.
+
+At **exactly** `e_x=e_y=0`, a stationary target, zero initial wheel
+velocity, and nonzero heading error, the six original mathematical designs
+have different capabilities:
+
+| Controller | Can command genuine in-place turning? | Reason |
+|---|---|---|
+| I.3, e_x-2nd order | Yes (ideal) | `omega=R_2(e_theta)` and zero linear-acceleration equilibrium |
+| I.4, e_y-2nd order | **No in the exact law** | angular acceleration divides by `e_x=0` |
+| I.5, e_theta-2nd order | Yes (ideal) | heading-dependent angular acceleration; `v=0` at exact position |
+| II.2, e_x-1st order | Yes (ideal) | `omega=R_2(e_theta)`, `v=0` |
+| II.3, e_y-1st order | **No in the exact law** | angular command is undefined `0/0` at `e_x=0` |
+| II.4, e_theta-1st order | Yes (ideal) | `omega=R_1(e_theta)`, `v=0` |
+
+Here `R_i(s)=k_i s` normally and
+`R_i(s)=k_i s+eta_i sat(s/phi_i)` with switching saturation enabled.
+These statements are only at the exact goal position and initial rest;
+they are not general global stabilization guarantees.
+
+**Tab 4 → Pure spin at the exact goal** now runs a dedicated six-controller
+test, starting with XY exactly correct (or with user-adjusted small
+XY offsets inside the final-position tolerance) and an adjustable heading
+error. It reports final-goal success, settling time, maximum movement from
+the initial XY, peak `|v|` and `|omega|`, and controller failure reasons,
+with time series of heading, linear velocity, and angular velocity.
+The test uses the same RK4 model and the selected motor/saturation
+settings. The rotation is declared successful only if the actual
+simulated movement remains sufficiently close to in-place.
+With strict singularity handling, I.4 and II.3 are expected to fail
+at the goal; guarded continuation is an **altered inverse controller**
+and cannot establish that the original law works there.
+
 ## RMSE, ISE, and settling-time comparison
 
 For a nonpoint path, the instant error is shortest **Euclidean distance to the
