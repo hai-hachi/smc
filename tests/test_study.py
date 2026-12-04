@@ -179,7 +179,7 @@ class ControllerEquationTests(unittest.TestCase):
                 self.assertGreater(memory.regularizations,0)
 
     def test_singularity_override_records_events_in_sim(self):
-        cfg=StudyConfig(duration=.1,limit_physical=True,ignore_singularity=True)
+        cfg=StudyConfig(duration=.1,limit_physical=True,ignore_singularity=True, singular_guard=.5)
         run=simulate("straight","c","II.3",cfg)
         self.assertFalse(run.failure)
         self.assertGreater(run.regularization_events,0)
