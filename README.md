@@ -19,6 +19,35 @@ python3 -m unittest discover -s tests -p 'test_study.py' -v
 
 The earlier `smc_lab/core.py` and `smc_lab/phase.py` are retained for compatibility with their existing tests, but the redesigned Streamlit application runs `smc_lab/study.py`. The optional Numba JIT accelerates the 1 ms simulation loops; the same physics equations work without it, albeit more slowly.
 
+## Experimental super-twisting reaching law (branch)
+
+Enable **Use super-twisting on original surfaces** under Reaching algorithm.
+The original six surface definitions and input inversions are unchanged; for each
+channel replace the exponential/saturated term R_i by
+
+    R_i = a_i * sqrt(abs(s_i)) * sign(s_i) + z_i
+    z_i[n+1] = z_i[n] + control_dt * b_i * sign(s_i[n])
+
+The desired surface rate is -R_i. Each run starts with independent zero integral
+states. The command uses the pre-update state; the four gains are independent and
+the exponential gains are inactive in STA mode. For I.3 the derivative of the
+direct angular command is a backward difference (zero on the first tick),
+rather than the singular classical square-root derivative. The other
+second-order controllers retain their existing velocity integration.
+
+Optional experimental anti-windup holds both STA integral states on the tick
+following physical wheel speed/acceleration limiting. Disable it for a raw
+sampled STA comparison. It is not a proven saturated STA design. The history
+includes requested surface rates and both integral states; STA phase portraits
+show the state-dependent requested rate instead of a fixed exponential curve.
+
+No terminal heading override, adaptive surface or reference change is included.
+STA changes reaching, not the stationary zero dynamics. For point/b/II.2 with
+lambda=5, the equilibrium still includes e_x=0, e_theta=-5 e_y. Finite-time
+continuous-time theory is not a guarantee for the sampled, saturated plant or
+discrete carrot. Default gains a1=a2=2, b1=b2=1 are experimental. The default
+mode remains exponential to keep old configurations compatible.
+
 ## Six tabs
 
 1. **Experiments** — A five-start-pose diagram above the 5 × 5 checkbox matrix; six renamed controller selections; surface/reaching gains; run selected cases or all 150 combinations.

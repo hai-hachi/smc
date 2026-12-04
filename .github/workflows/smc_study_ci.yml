@@ -2,7 +2,7 @@ name: SMC study checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, super-twisting-SMC]
   workflow_dispatch:
 
 jobs:

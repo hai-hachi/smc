@@ -80,6 +80,68 @@ class StudyGeometryTests(unittest.TestCase):
 
 
 class ControllerEquationTests(unittest.TestCase):
+    def test_sta_first_order_surfaces_and_independent_memory(self):
+        from smc_lab.study import _sta_reaching
+        cfg=StudyConfig(super_twisting=True,sta_a1=2.,sta_b1=1.3,sta_a2=3.,sta_b2=.7)
+        ref=_reference(make_path("straight"),35,cfg.v_ref)
+        for name in ("II.2","II.3","II.4"):
+            with self.subTest(controller=name):
+                mem=_CommandMemory()
+                pose=(0.,.2,.4)
+                for tick in range(2):
+                    old1,old2=mem.sta_z1,mem.sta_z2
+                    q=controller_command(name,cfg,pose,0.,0.,ref,mem,cfg.control_dt)
+                    ex,ey,eth=q["ex"],q["ey"],q["eth"]
+                    v,w=q["v_cmd"],q["w_cmd"]
+                    dx=ref.v*math.cos(eth)-v+w*ey
+                    dy=ref.v*math.sin(eth)-w*ex
+                    dh=ref.omega-w
+                    ds1,ds2=((dx,dh+cfg.lam*dy) if name=="II.2" else
+                             (dy,dh+cfg.lam*dx) if name=="II.3" else (dh,dy+cfg.mu*dx))
+                    self.assertAlmostEqual(ds1,-_sta_reaching(q["s1"],cfg.sta_a1,old1),places=9)
+                    self.assertAlmostEqual(ds2,-_sta_reaching(q["s2"],cfg.sta_a2,old2),places=9)
+                    self.assertAlmostEqual(ds1,q["reach1_cmd"],places=9)
+                    self.assertAlmostEqual(ds2,q["reach2_cmd"],places=9)
+                    self.assertAlmostEqual(mem.sta_z1,old1+cfg.control_dt*cfg.sta_b1*math.copysign(1,q["s1"]))
+                    self.assertAlmostEqual(mem.sta_z2,old2+cfg.control_dt*cfg.sta_b2*math.copysign(1,q["s2"]))
+
+    def test_sta_all_six_and_limit_hold(self):
+        cfg=StudyConfig(super_twisting=True,limit_physical=True)
+        ref=_reference(make_path("straight"),35,cfg.v_ref)
+        for name in CONTROLLERS:
+            with self.subTest(controller=name):
+                mem=_CommandMemory(sta_hold=True)
+                q=controller_command(name,cfg,(0.,.2,.4),0.,0.,ref,mem,cfg.control_dt)
+                self.assertTrue(math.isfinite(q["v_cmd"]))
+                self.assertTrue(math.isfinite(q["w_cmd"]))
+                self.assertEqual((mem.sta_z1,mem.sta_z2),(0.,0.))
+                mem.sta_hold=False
+                q=controller_command(name,cfg,(0.,.2,.4),0.,0.,ref,mem,cfg.control_dt)
+                self.assertTrue(math.isfinite(q["reach1_cmd"]))
+                self.assertTrue(math.isfinite(q["reach2_cmd"]))
+                self.assertNotEqual((mem.sta_z1,mem.sta_z2),(0.,0.))
+
+    def test_sta_stationary_nonzero_heading_equilibrium_is_unchanged(self):
+        cfg=StudyConfig(super_twisting=True,lam=5.)
+        from smc_lab.study import Ref
+        # Robot heading -0.5 rad, goal at body coordinates (0,-0.1).
+        ref=Ref(0,-.1*math.sin(.5),-.1*math.cos(.5),0.,0.,0.,0.)
+        q=controller_command("II.2",cfg,(0.,0.,-.5),0.,0.,ref,_CommandMemory(),cfg.control_dt)
+        self.assertAlmostEqual(q["s2"],0.,places=12)
+        self.assertAlmostEqual(q["w_cmd"],0.,places=7)
+
+    def test_sta_config_validation_and_point_run(self):
+        with self.assertRaises(ValueError):
+            StudyConfig(super_twisting=True,reaching_saturation=True).validate()
+        with self.assertRaises(ValueError):
+            StudyConfig(sta_a1=0).validate()
+        cfg=StudyConfig(super_twisting=True,lam=5.,duration=6.,limit_physical=True)
+        run=simulate("point","b","II.2",cfg)
+        self.assertFalse(run.failure)
+        self.assertTrue(np.all(np.isfinite(run.history["omega_cmd"])))
+        self.assertEqual(len(run.history["sta_z1"]),len(run.history["t"]))
+        self.assertLessEqual(np.max(np.abs(run.history["omega"])),2*WHEEL_MAX_MPS/.42+1e-8)
+
     def test_exact_six_labels(self):
         self.assertEqual(CONTROLLERS,("I.3","I.4","I.5","II.2","II.3","II.4"))
         self.assertEqual(set(SURFACES),set(CONTROLLERS))

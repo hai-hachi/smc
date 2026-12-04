@@ -81,6 +81,12 @@ class StudyConfig:
     limit_physical: bool = False  # rated wheel speed / acceleration envelope
     ignore_singularity: bool = False  # guarded denominator continuation; requires physical limits
     reaching_saturation: bool = False  # -k*s - eta*sat(s/phi), default pure exponential
+    super_twisting: bool = False  # replaces the exponential/saturated reaching law
+    sta_a1: float = 2.0
+    sta_b1: float = 1.0
+    sta_a2: float = 2.0
+    sta_b2: float = 1.0
+    sta_freeze_on_limit: bool = True  # experimental hold of both integrators on previous limited tick
     eta1: float = 0.3
     eta2: float = 0.3
     phi1: float = 0.2
@@ -115,6 +121,12 @@ class StudyConfig:
             raise ValueError('limit_physical must be a boolean')
         if not isinstance(self.ignore_singularity, bool) or not isinstance(self.reaching_saturation, bool):
             raise ValueError('Controller toggles must be booleans')
+        if not isinstance(self.super_twisting, bool) or not isinstance(self.sta_freeze_on_limit, bool):
+            raise ValueError('Super-twisting toggles must be booleans')
+        if self.super_twisting and self.reaching_saturation:
+            raise ValueError('Choose either super-twisting or saturated exponential reaching')
+        if not all(math.isfinite(x) and x > 0 for x in (self.sta_a1,self.sta_b1,self.sta_a2,self.sta_b2)):
+            raise ValueError('Super-twisting gains must be finite and positive')
         if self.ignore_singularity and not self.limit_physical:
             raise ValueError('Ignoring singularities requires physical wheel limits')
         if not all(math.isfinite(x) and x >= 0.0 for x in (self.eta1,self.eta2)):
@@ -333,6 +345,10 @@ class _CommandMemory:
     vint: float = 0.0
     wint: float = 0.0
     regularizations: int = 0
+    sta_z1: float = 0.0
+    sta_z2: float = 0.0
+    sta_hold: bool = False
+    sta_prev_omega: float | None = None
 
 
 def _reaching_term(s:float,k:float,eta:float,phi:float,enabled:bool) -> tuple[float,float]:
@@ -347,6 +363,15 @@ def _reaching_term(s:float,k:float,eta:float,phi:float,enabled:bool) -> tuple[fl
     sat_value=clamp(z,-1.0,1.0)
     slope=1.0/phi if abs(z)<1.0 else 0.0
     return k*s+eta*sat_value,k+eta*slope
+
+
+def _sta_reaching(s: float, a: float, z: float) -> float:
+    """Continuous-time STA feedback evaluated at a sampled surface; z is held."""
+    return a * math.sqrt(abs(s)) * (1.0 if s > 0 else -1.0 if s < 0 else 0.0) + z
+
+
+def _sta_sign(s: float) -> float:
+    return 1.0 if s > 0 else -1.0 if s < 0 else 0.0
 
 
 def _safe_denominator(value:float,cfg:StudyConfig,memory:_CommandMemory,
@@ -380,9 +405,16 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
     Fx=-vr*wr*math.sin(eth)+2*vr*w*math.sin(eth)-w*w*ex
     Fy=vr*wr*math.cos(eth)-2*vr*w*math.cos(eth)+w*v-w*w*ey
     s1=s2=0.;dcv=dcw=0.;method="direct"
+    # Evaluate each STA channel with its own integrator state at this tick.
+    # Update both states only after successful command inversion below.
+    z1,z2=memory.sta_z1,memory.sta_z2
     def reach1(val,k):
+        if cfg.super_twisting:
+            return _sta_reaching(val,cfg.sta_a1,z1),math.nan
         return _reaching_term(val,k,cfg.eta1,cfg.phi1,cfg.reaching_saturation)
     def reach2(val,k):
+        if cfg.super_twisting:
+            return _sta_reaching(val,cfg.sta_a2,z2),math.nan
         return _reaching_term(val,k,cfg.eta2,cfg.phi2,cfg.reaching_saturation)
     if name=="I.3":
         s1=dex+cfg.c_x*ex;s2=eth+cfg.lam*ey
@@ -391,7 +423,13 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
                             "D = 1 + lambda*e_x near zero")
         wc=(wr+cfg.lam*vr*math.sin(eth)+r2)/D
         # d(r2)/dt = -(dR2/ds2)*r2 on each smooth segment.
-        dw_alg=(cfg.lam*vr*math.cos(eth)*deth-dr2*r2-cfg.lam*wc*dex)/D
+        if cfg.super_twisting:
+            # The square-root term has no bounded classical derivative at s2=0.
+            # Use a causal sampled derivative of the direct omega command instead.
+            # This is a numerical extension, not an exact continuous STA proof.
+            dw_alg=0.0 if memory.sta_prev_omega is None else (wc-memory.sta_prev_omega)/update_dt
+        else:
+            dw_alg=(cfg.lam*vr*math.cos(eth)*deth-dr2*r2-cfg.lam*wc*dex)/D
         dcv=Fx+ey*dw_alg+cfg.c_x*dex+r1
         memory.vint+=dcv*update_dt
         if cfg.limit_physical:
@@ -442,7 +480,14 @@ def controller_command(name: str, cfg: StudyConfig, pose: tuple[float,float,floa
         raise ValueError(f"Unknown controller {name}")
     if not all(math.isfinite(a) for a in (vc,wc,s1,s2,dcv,dcw)):
         raise SingularController("Nonfinite algebraic or integrated controller output")
+    if cfg.super_twisting:
+        if not (cfg.limit_physical and cfg.sta_freeze_on_limit and memory.sta_hold):
+            memory.sta_z1 += update_dt*cfg.sta_b1*_sta_sign(s1)
+            memory.sta_z2 += update_dt*cfg.sta_b2*_sta_sign(s2)
+        if name == 'I.3':
+            memory.sta_prev_omega=wc
     return dict(v_cmd=vc,w_cmd=wc,s1=s1,s2=s2,ex=ex,ey=ey,eth=eth,
+                reach1_cmd=-r1,reach2_cmd=-r2,sta_z1=z1,sta_z2=z2,
                 exdot=dex,eydot=dey,ethdot=deth,vdot_cmd=dcv,wdot_cmd=dcw,
                 command_type=method)
 
@@ -499,7 +544,8 @@ def simulate(path_name: str, start: str, controller: str,
     full={k:[] for k in fine_keys}
     keys=("t","x","y","theta","v","omega","v_cmd","omega_cmd","vR","omegaR",
           "kappaR","kappaPP","ex","ey","etheta","exdot","eydot","ethetadot",
-          "s1","s2","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
+          "s1","s2","reach1_cmd","reach2_cmd","sta_z1","sta_z2",
+          "vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
           "heading_distance","progress","carrot_index","carrot_x","carrot_y",
           "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
     hist={k:[] for k in keys}
@@ -509,7 +555,8 @@ def simulate(path_name: str, start: str, controller: str,
     car=_reference(path,0,cfg.v_ref)
     current_cmd=dict(v_cmd=0.,w_cmd=0.,s1=math.nan,s2=math.nan,ex=math.nan,
                      ey=math.nan,eth=math.nan,exdot=math.nan,eydot=math.nan,
-                     ethdot=math.nan,vdot_cmd=0.,wdot_cmd=0.,command_type="")
+                     ethdot=math.nan,vdot_cmd=0.,wdot_cmd=0.,command_type="",
+                     reach1_cmd=math.nan,reach2_cmd=math.nan,sta_z1=0.,sta_z2=0.)
     a_l=a_r=0.0; limited=False;jump_now=0
     for step in range(max_steps+1):
         t=step*cfg.dt
@@ -544,7 +591,8 @@ def simulate(path_name: str, start: str, controller: str,
             v=w=ul=ur=0.0
             a_l=a_r=0.0
             current_cmd.update(v_cmd=0.0,w_cmd=0.0,
-                               vdot_cmd=0.0,wdot_cmd=0.0)
+                               vdot_cmd=0.0,wdot_cmd=0.0,
+                               reach1_cmd=math.nan,reach2_cmd=math.nan)
         if not goal_ok and step%control_steps==0 and step<max_steps:
             idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
@@ -582,6 +630,7 @@ def simulate(path_name: str, start: str, controller: str,
                     state=(x,y,theta,target_l,target_r)
                     a_l=a_r=0.0
                     limited=False
+                command_memory.sta_hold=limited
                 limit_count+=int(limited);control_count+=1
         if step%log_steps==0 or step==max_steps or failure or goal_ok:
             ex,ey,eth=_error(x,y,theta,car.x,car.y,car.heading)
@@ -600,7 +649,9 @@ def simulate(path_name: str, start: str, controller: str,
                 signed_track=((x-a_xy[0])*(-segdy)+(y-a_xy[1])*segdx)/math.hypot(segdx,segdy)
             values=(t,x,y,theta,v,w,current_cmd["v_cmd"],current_cmd["w_cmd"],
                     car.v,car.omega,car.curvature,kpp,ex,ey,eth,dex,dey,deth,
-                    current_cmd["s1"],current_cmd["s2"],current_cmd["vdot_cmd"],
+                    current_cmd["s1"],current_cmd["s2"],
+                    current_cmd["reach1_cmd"],current_cmd["reach2_cmd"],
+                    current_cmd["sta_z1"],current_cmd["sta_z2"],current_cmd["vdot_cmd"],
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
                     car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)
             for k,val in zip(keys,values):hist[k].append(float(val))

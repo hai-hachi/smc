@@ -101,6 +101,10 @@ CONFIG_WIDGET_KEYS = {
     "limit_physical":"limit_physical",
     "ignore_singularity":"ignore_singularity",
     "reaching_saturation":"reaching_saturation",
+    "super_twisting":"super_twisting",
+    "sta_a1":"cfg_sta_a1","sta_b1":"cfg_sta_b1",
+    "sta_a2":"cfg_sta_a2","sta_b2":"cfg_sta_b2",
+    "sta_freeze_on_limit":"sta_freeze_on_limit",
     "eta1":"cfg_eta1","eta2":"cfg_eta2",
     "phi1":"cfg_phi1","phi2":"cfg_phi2",
 }
@@ -211,9 +215,18 @@ with st.sidebar:
                                help="Only with motor limits ON: replace near-zero denominators with a signed guard. This changes the control law and is tracked as a regularization.")
     if not limit_physical and ignore_singularity:
         st.warning("Enable physical limits to use guarded singularity continuation.")
-    with st.expander("Reaching-law saturation",expanded=False):
+    with st.expander("Reaching algorithm",expanded=True):
+        super_twisting=st.checkbox("Use super-twisting on original surfaces",value=False,key="super_twisting")
+        if super_twisting:
+            st.latex(r"\dot s_i=-a_i\sqrt{|s_i|}\operatorname{sign}(s_i)-z_i,\quad \dot z_i=b_i\operatorname{sign}(s_i)")
+            st.caption("Both original surfaces are retained. Each has independent STA memory; no final heading override.")
+        sta_a1=st.number_input("STA a1 (square-root gain)",min_value=0.01,max_value=100.,value=2.,step=0.1,key="cfg_sta_a1",disabled=not super_twisting)
+        sta_b1=st.number_input("STA b1 (integral gain)",min_value=0.01,max_value=100.,value=1.,step=0.1,key="cfg_sta_b1",disabled=not super_twisting)
+        sta_a2=st.number_input("STA a2 (square-root gain)",min_value=0.01,max_value=100.,value=2.,step=0.1,key="cfg_sta_a2",disabled=not super_twisting)
+        sta_b2=st.number_input("STA b2 (integral gain)",min_value=0.01,max_value=100.,value=1.,step=0.1,key="cfg_sta_b2",disabled=not super_twisting)
+        sta_freeze_on_limit=st.checkbox("Hold STA integrators after limited ticks",value=True,key="sta_freeze_on_limit",disabled=not (super_twisting and limit_physical),help="Experimental anti-windup: freezes both integral states on the next tick after wheel speed or acceleration limiting; not an exact STA reaching law.")
         reaching_saturation=st.checkbox("Add saturation switching term",value=False,
-                                       key="reaching_saturation")
+                                       key="reaching_saturation",disabled=super_twisting) and not super_twisting
         st.latex(r"\dot{s}_i=-k_i s_i-\eta_i\,\operatorname{sat}(s_i/\phi_i)")
         eta1=st.number_input("Switching gain eta1",min_value=0.0,max_value=20.0,
                               value=0.3,step=0.1,key="cfg_eta1",
@@ -233,7 +246,9 @@ with st.sidebar:
 cfg=StudyConfig(duration=duration,v_ref=cruise,lookahead=lookahead,
                 limit_physical=limit_physical,
                 ignore_singularity=ignore_singularity and limit_physical,
-                reaching_saturation=reaching_saturation,
+                reaching_saturation=reaching_saturation,super_twisting=super_twisting,
+                sta_a1=sta_a1,sta_b1=sta_b1,sta_a2=sta_a2,sta_b2=sta_b2,
+                sta_freeze_on_limit=sta_freeze_on_limit,
                 eta1=eta1,eta2=eta2,phi1=phi1,phi2=phi2,
                 pos_tolerance=pos_tol,heading_tolerance_deg=yaw_tol,
                 c_x=cx,c_y=cy,c_theta=cth,lam=lam,mu=mu,
@@ -374,7 +389,8 @@ with tab_setup:
                 st.checkbox(nice(name),key=f"controller_{name}",
                             help=f"LaTeX {name}: "+" / ".join(SURFACES[name]))
                 st.latex(r"s_1="+SURFACES[name][0]+r",\quad s_2="+SURFACES[name][1])
-    st.info("This study uses exponential reaching only (no saturation term). The discrete carrot "
+    st.info(("Super-twisting reaching on the original surfaces. " if cfg.super_twisting else
+             "Saturated exponential reaching. " if cfg.reaching_saturation else "Exponential reaching. ") + "The discrete carrot "
             "is not a smooth feasible reference, so surface Lyapunov proofs are theoretical rather "
             "than guarantees for every sampled-path experiment.")
     controls=st.columns([2,2,3])
@@ -623,6 +639,14 @@ with tab_control:
             f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
             f.update_layout(xaxis_title="t (s)",yaxis_title="Sliding variable (mixed units)")
             panel_plot(f,key=f"surfaces-time-{prefix}")
+            if cfg.super_twisting:
+                f=go.Figure()
+                for key,label,color in (("sta_z1","STA integral z1","#2563EB"),("sta_z2","STA integral z2","#9333EA")):
+                    f.add_trace(sample_line(h["t"],h[key],label,color))
+                f.add_vline(x=inspect_t,line_color="#64748B",line_dash="dot")
+                f.update_layout(xaxis_title="t (s)",yaxis_title="STA integral (surface units/s)")
+                panel_plot(f,320,key=f"sta-integrals-{prefix}")
+                st.caption("I.3 uses a sampled backward difference of direct omega for its derivative; physical limits and discrete references can prevent ideal reaching.")
             if inspect_controller in ("I.4","II.3"):
                 f=go.Figure()
                 f.add_trace(sample_line(h["t"],h["ex"],
@@ -835,7 +859,11 @@ with tab_control:
                     line=dict(color="#2563EB",width=1.4),
                     name=f"Observed d{surface}/dt"))
                 finite=h[surface][np.isfinite(h[surface])]
-                if len(finite):
+                if cfg.super_twisting:
+                    target=h["reach1_cmd" if surface=="s1" else "reach2_cmd"]
+                    f.add_trace(go.Scatter(x=h[surface],y=target,mode="lines",
+                        line=dict(color="#DC2626",dash="dash"),name=f"Requested STA rate for {surface}"))
+                elif len(finite):
                     bounds=np.linspace(min(0,float(np.min(finite))),
                         max(0,float(np.max(finite))),100)
                     ideal=-gain*bounds
@@ -857,8 +885,9 @@ with tab_control:
                      yaxis_title=f"d{surface}/dt (surface units/s)")
                 draw_phase(f,360,f"phase-rate-{surface}")
             st.caption("Rate estimates at carrot switches are omitted because the reference jumps. "
-                       "The red line is the selected ideal law (-ks or -ks - eta sat(s/phi)) "
-                       "on smooth intervals, not a guarantee of physical tracking.")
+                       + ("STA target rates depend on the logged integral state, not a fixed curve in s." if cfg.super_twisting else
+                          "The red line is the selected ideal exponential or saturated law.")
+                       + " Requested rates are not a guarantee of physical tracking.")
 
 
 with tab_rmse:
@@ -1132,5 +1161,5 @@ with tab_summary:
                 mime="text/csv")
 
 st.caption("Model scope: 1 ms kinematic RK4 and discrete robot-dependent carrot. "
-           "Physical wheel limits, guarded singularity continuation and saturated reaching "
+           "Physical wheel limits, guarded singularity continuation, saturated and super-twisting reaching "
            "are optional. Results are numerical experiments, not a new full-pose stability proof.")
