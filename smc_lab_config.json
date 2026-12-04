@@ -112,7 +112,7 @@
   "format": "scrobot-smc-study",
   "inspector": {
     "controller": "I.3",
-    "path": "point",
+    "path": "straight",
     "start": "b"
   },
   "study": {
@@ -126,8 +126,12 @@
     "eta2": 0.2,
     "heading_tolerance_deg": 10.0,
     "ignore_singularity": true,
+    "initial_heading": true,
+    "initial_heading_tolerance_deg": 1.0,
     "k_a": 2.0,
     "k_d": 1.8,
+    "k_h": 5.0,
+    "k_initial": 5.0,
     "k_s": 2.5,
     "k_theta": 3.0,
     "k_x": 1.2,
@@ -143,6 +147,7 @@
     "pos_tolerance": 0.1,
     "reaching_saturation": true,
     "singular_guard": 0.01,
+    "terminal_heading": true,
     "v_ref": 0.4
   },
   "version": 1
