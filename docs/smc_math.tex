@@ -12,6 +12,7 @@
 \newcommand{\et}{e_\theta}
 \newcommand{\vr}{v_R}
 \newcommand{\wref}{\omega_R}
+\providecommand{\dd}{\mathrm{d}}
 \newcommand{\Q}{\mathcal{Q}}
 \newcommand{\ee}{\mathbf e}
 \newcommand{\uu}{\mathbf u}
@@ -26,8 +27,10 @@
 \begin{abstract}
 A systematic comparison of derivative-containing sliding surfaces (Case I)
 and error-only surfaces (Case II) for the differential-drive tracking error
-$(e_x,e_y,e_\theta)$. Every controller uses the same \emph{exponential}
-reaching law, derives the control channels it can actually impose,
+$(e_x,e_y,e_\theta)$. Every controller is first derived using the
+\emph{exponential} reaching law; an optional saturation switching term
+is then introduced for the six implemented two-surface designs.
+The study derives the control channels each design can actually impose,
 and distinguishes sliding-variable stability from complete pose-error
 stability. Where an input derivative is produced, its integration and
 exact reaching-state reconstruction are shown. No sampled-time or
@@ -200,7 +203,9 @@ the internal dynamics, and must be checked separately.
 \section{Exponential reaching law, differentiation, and integration}
 \label{sec:reaching}
 \subsection{Reaching dynamics and their exact solution}
-Use only the exponential reaching law, with no switching or saturation:
+First use the exponential reaching law as the baseline, with no switching
+or saturation. Section~\ref{sec:sat} extends the six implemented designs
+with the optional saturation term:
 \begin{equation}
 \boxed{\dot s_i=-k_i s_i,\qquad k_i>0.}\label{eq:reach}
 \end{equation}
@@ -799,11 +804,260 @@ general full-pose stability.
 at the wrong forward/sideways offset; nothing moves it along the
 line toward the correct point on a straight path.
 
+\section{Exponential reaching with a saturation switching term}
+\label{sec:sat}
+The Python study implements an optional continuous boundary-layer
+switching term in addition to exponential reaching. The original
+sliding surfaces, error model, and input inversions are unchanged.
+This section gives the extension for all six implemented controllers;
+the earlier exponential derivations remain the baseline.
+
+\subsection{Saturation function and reaching law}
+For each sliding variable $s_i$, choose $k_i>0$, $\eta_i\geq0$,
+and $\phi_i>0$. Define
+\begin{equation}
+\operatorname{sat}(z)=
+\begin{cases}
+-1,&z<-1,\\
+z,&|z|\leq1,\\
+1,&z>1.
+\end{cases}
+\label{eq:sat-definition}
+\end{equation}
+The modified reaching law is
+\begin{equation}
+\boxed{\begin{aligned}
+R_i(s_i)&=k_i s_i+\eta_i\operatorname{sat}(s_i/\phi_i),\\
+\dot s_i&=-R_i(s_i).
+\end{aligned}}\label{eq:sat-reach}
+\end{equation}
+The switching gain $\eta_i$ has units of $s_i$ per second,
+$\phi_i$ has the same units as $s_i$, and $k_i$ has units of
+inverse seconds. The two surfaces can have different units, so
+their gains and boundary widths are independent.
+With the saturation toggle disabled (or $\eta_i=0$),
+Eq.~\eqref{eq:reach} is recovered.
+
+Outside the boundary layer $|s_i|>\phi_i$, the switching contribution
+is $\eta_i\operatorname{sign}(s_i)$. Inside it,
+\begin{equation}
+\boxed{\dot s_i=-\left(k_i+\frac{\eta_i}{\phi_i}\right)s_i.}
+\label{eq:sat-inner}
+\end{equation}
+Thus a smaller $\phi_i$ gives a steeper local feedback slope for
+fixed $\eta_i$. The continuous saturation function avoids the
+discontinuous command of a pure sign law at zero, but does not
+guarantee absence of oscillation in a sampled or acceleration-limited
+plant. For the ideal law, convergence to zero inside the boundary
+layer is exponential, not finite-time.
+
+\subsection{Lyapunov stability and internal dynamics}
+For the two-surface Lyapunov candidate
+$V_s=\tfrac12(s_1^2+s_2^2)$ (or a positively weighted version
+for surfaces with different units),
+\begin{equation}
+\boxed{\begin{aligned}
+\dot V_s
+&=-\sum_{i=1}^{2}\left[
+ k_i s_i^2+\eta_i s_i\operatorname{sat}(s_i/\phi_i)
+ \right]\\
+&\leq-\sum_{i=1}^{2}k_i s_i^2
+\leq-2\min(k_1,k_2)V_s.
+\end{aligned}}\label{eq:sat-lyapunov}
+\end{equation}
+Indeed, $s_i\operatorname{sat}(s_i/\phi_i)\geq0$.
+The derivative is strictly negative away from the sliding manifold
+where the reaching laws are realizable. The same inequality holds
+for a weighted candidate by multiplying each term by its positive
+weight. For an additive matched surface-rate disturbance $d_i$,
+the additional Lyapunov term is $s_i d_i$; inside the boundary layer
+a nonzero disturbance may leave a residual surface error. The
+nominal proof is not an unconditional disturbance-rejection proof.
+
+Since $R_i(0)=0$, the ideal equivalent controls and internal
+dynamics on $s_1=s_2=0$ do not change. In particular, for II.2
+with a stationary reference, $\vr=\wref=0$, the set
+$\ex=0$, $\et=-\lambda\ey$ still contains nonzero equilibria.
+Saturation does not resolve this final-heading limitation or the
+singular denominators in I.3, I.4, II.2 and II.3.
+For the smooth forward straight-reference local analyses of
+I.3 and II.2, the reaching poles become
+$-(k_i+\eta_i/\phi_i)$; the other poles in
+Eqs.~\eqref{eq:I-x-poles} and \eqref{eq:II-x-linearization}
+are unchanged. These conclusions require ideal realization and
+a regular domain.
+
+\subsection{Differentiation and exact reaching-state integration}
+Away from the boundary corners $|s_i|=\phi_i$,
+\begin{equation}
+\boxed{R_i'(s_i)=
+\begin{cases}
+k_i+\eta_i/\phi_i,&|s_i|<\phi_i,\\
+k_i,&|s_i|>\phi_i.
+\end{cases}}
+\label{eq:sat-derivative}
+\end{equation}
+For the ideal reaching law,
+\begin{equation}
+\boxed{\dot R_i=R_i'(s_i)\dot s_i=-R_i'(s_i)R_i(s_i),
+\qquad
+\ddot s_i=R_i'(s_i)R_i(s_i).}
+\label{eq:sat-second}
+\end{equation}
+The classical derivative is generally undefined at the two corners
+when $\eta_i>0$. The Python implementation uses the exterior slope
+$k_i$ at equality, as a numerical convention.
+
+For constant gains, write $q=|s_i|$, $q_0=|s_i(t_0)|$,
+and temporarily omit the channel index. If $q_0>\phi$, then
+\begin{equation}
+q(t)=\left(q_0+\frac{\eta}{k}\right)e^{-k(t-t_0)}
+-\frac{\eta}{k},\qquad t_0\leq t\leq t_b,
+\end{equation}
+where the boundary entry time is
+\begin{equation}
+\boxed{t_b=t_0+\frac1k\ln
+\left(\frac{kq_0+\eta}{k\phi+\eta}\right).}
+\end{equation}
+After entry,
+\begin{equation}
+q(t)=\phi\,e^{-(k+\eta/\phi)(t-t_b)},\qquad t\geq t_b.
+\end{equation}
+If $q_0\leq\phi$, the inner solution applies from $t_0$ with
+initial magnitude $q_0$ instead of $\phi$. The signed reaching
+state is $r_i(t)=\operatorname{sign}(s_i(t_0))q(t)$, with the
+zero initial state remaining zero. This replaces the purely
+exponential reaching state in the analytical velocity reconstructions.
+
+\subsection{Gain mapping and all six saturated control laws}
+In the following equations $R_1=R_1(s_1)$ and $R_2=R_2(s_2)$
+denote the complete reaching terms in Eq.~\eqref{eq:sat-reach}.
+For the derivative-containing designs, $s_1=s_d$, $s_2=s_a$,
+and $(k_1,k_2)=(k_d,k_a)$. For the error-only designs the
+gain mapping is
+\begin{equation}
+(k_1,k_2)=
+\begin{cases}
+(k_x,k_s),&\text{II.2},\\
+(k_y,k_s),&\text{II.3},\\
+(k_\theta,k_s),&\text{II.4}.
+\end{cases}
+\end{equation}
+The laboratory uses $(\eta_1,\phi_1)$ for surface 1 and
+$(\eta_2,\phi_2)$ for surface 2 in every design.
+
+\paragraph{I.3: derivative $e_x$.}
+With $s_1=\dot\ex+c_x\ex$, $s_2=\et+\lambda\ey$,
+and $D_x=1+\lambda\ex\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\omega&=\frac{\wref+\lambda\vr\sin\et+R_2}{D_x},\\
+\dot v&=F_x+\ey\dot\omega+c_x\dot\ex+R_1.
+\end{aligned}}\label{eq:sat-I3}
+\end{equation}
+The total derivative of the direct angular command is
+\begin{equation}
+\boxed{\dot\omega=
+\frac{\dot\wref+\lambda(\dot\vr\sin\et+
+\vr\cos\et\,\dot\et)+R_2'(s_2)\dot s_2
+-\lambda\omega\dot\ex}{D_x}.}
+\label{eq:sat-I3-derivative}
+\end{equation}
+Under ideal reaching, substitute
+$R_2'(s_2)\dot s_2=-R_2'(s_2)R_2(s_2)$.
+The linear velocity is obtained by integrating $\dot v$; its
+ideal analytical reconstruction is
+\begin{equation}
+v=\vr\cos\et+\ey\omega+c_x\ex-r_1(t).
+\end{equation}
+
+\paragraph{I.4: derivative $e_y$.}
+With $s_1=\dot\ey+c_y\ey$, $s_2=\et+\lambda\ex$,
+$\ex\ne0$ and $\lambda\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\omega&=\frac{F_y+c_y\dot\ey+R_1}{\ex},\\
+v&=\vr\cos\et+\frac{\wref}{\lambda}
++\left(\ey-\frac1\lambda\right)\omega+\frac{R_2}{\lambda}.
+\end{aligned}}\label{eq:sat-I4}
+\end{equation}
+Integrate $\dot\omega$ or reconstruct ideally using
+$\omega=(\vr\sin\et+c_y\ey-r_1(t))/\ex$.
+
+\paragraph{I.5: derivative $e_\theta$.}
+With $s_1=\dot\et+c_\theta\et$, $s_2=\ex+\mu\ey$,
+\begin{equation}
+\boxed{\begin{aligned}
+\dot\omega&=\dot\wref+c_\theta\dot\et+R_1,\\
+v&=\vr(\cos\et+\mu\sin\et)+(\ey-\mu\ex)\omega+R_2.
+\end{aligned}}\label{eq:sat-I5}
+\end{equation}
+Integrate $\dot\omega$ or reconstruct ideally using
+$\omega=\wref+c_\theta\et-r_1(t)$.
+
+\paragraph{II.2: first-order $e_x$.}
+With $s_1=\ex$, $s_2=\et+\lambda\ey$, $D_x\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\omega&=\frac{\wref+\lambda\vr\sin\et+R_2}{1+\lambda\ex},\\
+v&=\vr\cos\et+\ey\omega+R_1.
+\end{aligned}}\label{eq:sat-II2}
+\end{equation}
+
+\paragraph{II.3: first-order $e_y$.}
+With $s_1=\ey$, $s_2=\et+\lambda\ex$,
+$\ex\ne0$ and $\lambda\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\omega&=\frac{\vr\sin\et+R_1}{\ex},\\
+v&=\vr\cos\et+\frac{\wref}{\lambda}
++\left(\ey-\frac1\lambda\right)\omega+\frac{R_2}{\lambda}.
+\end{aligned}}\label{eq:sat-II3}
+\end{equation}
+
+\paragraph{II.4: first-order $e_\theta$.}
+With $s_1=\et$, $s_2=\ey+\mu\ex$, $\mu\ne0$,
+\begin{equation}
+\boxed{\begin{aligned}
+\omega&=\wref+R_1,\\
+v&=\vr\cos\et+\frac{\vr}{\mu}\sin\et
++\left(\ey-\frac{\ex}{\mu}\right)\omega+\frac{R_2}{\mu}.
+\end{aligned}}\label{eq:sat-II4}
+\end{equation}
+The three Case II designs yield direct velocity commands; the
+three Case I designs retain their original integrated velocity channel.
+Setting both switching gains to zero recovers all six baseline laws.
+
+\subsection{Relation to the Python laboratory}
+The saturation toggle is off by default; its initial settings are
+$\eta_1=\eta_2=0.3$ and $\phi_1=\phi_2=0.2$, in the corresponding
+surface units. The controller evaluates $R_i$ at each 10 ms control
+update and uses forward Euler integration for the derivative-command
+channel in Case I. Reference rates are treated as constant during
+each control interval. In I.3 the code uses the ideal-reaching
+substitution in Eq.~\eqref{eq:sat-I3-derivative}, even when physical
+wheel limits prevent exact realization. In that case the actual
+surface derivative, rather than $-R_2$, would be needed for the
+total derivative of the direct angular command. The continuous-time
+proofs therefore do not establish exact reaching for the sampled,
+wheel-limited simulation or its discrete carrot.
+
+Reaching-law saturation limits the switching contribution to
+$\pm\eta_i$; it does not bound the full $R_i$ or the robot velocity.
+The separate wheel velocity and acceleration limits are actuator
+constraints, not the saturation function in Eq.~\eqref{eq:sat-definition}.
+The optional initial and terminal heading modes in the current
+Python lab use their own exponential heading laws; the saturation
+toggle applies only to the original two-surface controllers.
+
 \clearpage
 \begin{landscape}
 \section{Summary: surface selection, velocity reconstruction, and Lyapunov limits}
 \label{sec:summary}
-The table compares every explicitly requested controller. ``Direct''
+The table compares every explicitly requested controller using the
+exponential baseline. For the optional saturated reaching law,
+the six implemented two-surface control formulas are given in
+Section~\ref{sec:sat}. ``Direct''
 means algebraic velocity feedback from the first-order reaching equations.
 ``Integrated'' means the surface-derived $\dot v$ or $\dot\omega$
 is integrated analytically; the resulting velocity can also be
