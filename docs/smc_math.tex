@@ -144,6 +144,59 @@ $\ssv=0$. Two independent surfaces in the three-error kinematic model
 leave at least one internal error coordinate. With derivative-containing
 surfaces and dynamic extension, even more augmented states may remain.
 
+\subsection{Error-only surfaces: single and coupled errors}
+\label{sec:error-only-convergence}
+Consider first the scalar surface $s=e$. If the input can realize
+$\dot s=-ks$ with $k>0$, then
+\begin{equation}
+\boxed{\dot e=-ke,\qquad e(t)=e(t_0)e^{-k(t-t_0)}.}
+\end{equation}
+Thus $s\to0$ directly implies $e\to0$. No additional internal
+coordinate is introduced by this scalar surface.
+
+For two distinct error coordinates, consider instead
+$s=e_1+ce_2$, with constant nonzero $c$ of appropriate units.
+The same reaching law gives
+\begin{equation}
+\boxed{\dot e_1+c\dot e_2=-k(e_1+ce_2),\qquad
+e_1(t)+ce_2(t)=s(t_0)e^{-k(t-t_0)}.}
+\end{equation}
+Consequently, the combination converges to zero, but neither
+individual error is necessarily zero:
+\begin{equation}
+s=0\quad\Longleftrightarrow\quad e_1=-ce_2.
+\end{equation}
+For example, any constant pair $(e_1,e_2)=(-ca,a)$ with
+$a\ne0$ satisfies the zero-surface constraint. This is an algebraic
+example, not a claim that every such pair is an equilibrium of
+every plant. The actual dynamics along the manifold must be
+examined separately.
+
+For both surfaces, $V_s=\tfrac12s^2$ gives
+$\dot V_s=-ks^2<0$ for $s\ne0$ under ideal reaching.
+This proves convergence of the surface, not necessarily of all
+the underlying state variables. The optional saturation reaching
+law also preserves this distinction because its reaching term
+vanishes at $s=0$.
+
+\paragraph{Application to the differential-drive robot (II.2).}
+For $s_1=\ex$ and $s_2=\et+\lambda\ey$, the manifold is
+$\ex=0$, $\et=-\lambda\ey$. Substituting into the first-order
+error model yields
+\begin{equation}
+\boxed{\dot\ey=-\vr\sin(\lambda\ey),\qquad
+\dot\et=-\lambda\dot\ey.}
+\end{equation}
+For constant forward reference speed $\vr=V>0$ and $\lambda>0$,
+the local lateral dynamics are $\dot\ey\approx-\lambda V\ey$,
+so both remaining errors converge locally. For $V=0$ both
+errors are constant on the manifold; for $V<0$ the origin of
+the internal dynamics is locally unstable. For a stationary
+pose reference ($\vr=\wref=0$), the manifold therefore contains
+nonzero equilibria. Changing the reaching law alone, including
+saturation or super-twisting that maintains the same ideal
+manifold, does not remove these equilibria.
+
 \subsection[Why first-order derivative surfaces are selected]{Why $s=\dot e+ce$ is selected}
 For $c>0$, once $s=\dot e+ce=0$ is attained, the error satisfies
 \begin{equation}
@@ -163,6 +216,23 @@ output $\mathbf y$ with $\ssv=\dot{\mathbf y}+\Lambda\mathbf y$,
 sliding gives $\dot{\mathbf y}=-\Lambda\mathbf y$;
 $-\Lambda$ must be Hurwitz. Pole placement specifies the desired
 reduced-order dynamics \emph{on} the manifold, not the speed of reaching it.
+
+\paragraph{Comparison of the three surface choices.}
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Surface & Condition on $s=0$ & Error convergence\\
+\midrule
+$s=e$ & $e=0$ & Direct\\
+$s=e_1+ce_2$ & $e_1=-ce_2$ & Requires internal stability\\
+$s=\dot e+ce$ & $\dot e=-ce$ & Exponential for $c>0$\\
+\bottomrule
+\end{tabular}
+\end{center}
+All statements assume a realizable reaching law and a regular
+closed-loop domain. For exponential reaching, exact zero is
+generally approached asymptotically rather than reached in
+finite time.
 
 \subsection{Lyapunov analysis: the two separate questions}
 For a sliding vector $\ssv=(s_1,\ldots,s_m)^\mathsf T$, define
