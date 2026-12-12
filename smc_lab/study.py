@@ -178,6 +178,8 @@ class Run:
     carrot_jumps: int = 0
     stop_time: float = math.nan
     regularization_events: int = 0
+    guarded_updates: int = 0
+    controller_updates: int = 0
 
 
 def _chord_resample(polyline: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
@@ -226,8 +228,8 @@ def make_path(kind: str, spacing: float = 0.05) -> PathData:
         vertices = np.array([[0.,0.],[2.,0.],[2.,2.],[4.,2.],[4.,0.],[6.,0.]])
     elif kind == "circle":
         # One actual discrete pose every <=5 cm of arc, not a 5 cm map grid.
-        n = max(16, math.ceil(4*math.pi/spacing))
-        t = np.linspace(0.,2*math.pi,n+1)
+        n = max(16, math.ceil(2*math.radians(300)/spacing))
+        t = np.linspace(0.,math.radians(300),n+1)
         vertices = np.column_stack([2.0*np.sin(t),2.0*(1-np.cos(t))])
     else:
         # Evaluate the smooth curve densely, then resample at approximately
@@ -238,7 +240,7 @@ def make_path(kind: str, spacing: float = 0.05) -> PathData:
         arc_samples = np.linspace(0.,cum[-1],math.ceil(cum[-1]/spacing)+1)
         vertices = np.column_stack((np.interp(arc_samples,cum,dense[:,0]),
                                     np.interp(arc_samples,cum,dense[:,1])))
-    closed=kind == "circle"
+    closed=False
     pts=_chord_resample(vertices,spacing,closed)
     ds=np.hypot(np.diff(pts[:,0]),np.diff(pts[:,1]))
     if np.min(ds)<=1e-9 or np.max(ds)>spacing+1e-8:
@@ -247,7 +249,7 @@ def make_path(kind: str, spacing: float = 0.05) -> PathData:
     tangent=np.unwrap(np.arctan2(np.diff(pts[:,1]),np.diff(pts[:,0])))
     if kind == "circle":
         # Exact continuous tangent of the underlying analytic circle.
-        yaw=np.linspace(0.,2*math.pi,len(pts))
+        yaw=np.linspace(0.,math.radians(300),len(pts))
     elif closed:
         # Heading is the outgoing tangent at every vertex, including the seam.
         yaw=np.r_[tangent, tangent[0]]
@@ -310,6 +312,40 @@ def _carrot_index(path: PathData, x: float, y: float, nearest_idx: int,
         if (path.xy[j,0]-x)**2+(path.xy[j,1]-y)**2 >= lookahead**2:
             return j
     return min(begin,nuniq-1) if path.closed else nuniq-1
+
+
+def carrot_reference(path, x, y, nearest_idx, lookahead, speed):
+    """First forward exit intersection; outside-path fallback is nearest forward projection."""
+    if len(path.xy)==1:
+        return _reference(path,0,speed)
+    j0=min(max(0,nearest_idx),len(path.xy)-2)
+    for j in range(j0,len(path.xy)-1):
+        a,b=path.xy[j],path.xy[j+1]
+        d=b-a; f=a-np.array([x,y])
+        aa=float(d@d); bb=float(f@d); cc=float(f@f)-lookahead**2
+        disc=bb*bb-aa*cc
+        if disc>=-1e-12:
+            u=(-bb+math.sqrt(max(0.,disc)))/aa
+            if -1e-9<=u<=1+1e-9:
+                return _interpolated_reference(path,j,clamp(u,0.,1.),speed)
+    # No forward exit: use endpoint if inside radius, otherwise projection.
+    if math.dist(path.xy[-1],(x,y))<=lookahead:
+        return _interpolated_reference(path,len(path.xy)-2,1.,speed)
+    a,b=path.xy[j0],path.xy[j0+1]; d=b-a
+    u=float((np.array([x,y])-a)@d/(d@d))
+    return _interpolated_reference(path,j0,clamp(u,0.,1.),speed)
+
+
+def _interpolated_reference(path,j,u,speed):
+    a,b=path.xy[j],path.xy[j+1]
+    p=a+u*(b-a)
+    # i is the upper endpoint of the intersected segment (i-1,i).
+    left=path.xy[max(0,j-1)]; right=path.xy[min(len(path.xy)-1,j+2)]
+    ab=p-left; ac=right-left; bc=right-p
+    den=float(np.linalg.norm(ab)*np.linalg.norm(ac)*np.linalg.norm(bc))
+    k=float(2*(ab[0]*ac[1]-ab[1]*ac[0])/den) if den>1e-12 else float(path.kappa[j if u<.5 else j+1])
+    heading=float(path.yaw[j]+u*wrap(float(path.yaw[j+1]-path.yaw[j])))
+    return Ref(j+1,float(p[0]),float(p[1]),heading,speed,speed*k,k)
 
 
 def _error(x: float,y:float,theta:float,rx:float,ry:float,rth:float):
@@ -506,6 +542,8 @@ def simulate(path_name: str, start: str, controller: str,
     last_inversion=None
     carrot_jumps=0
     sign_crossings=0
+    guarded_updates=0
+    guard_active=False
     limit_count=0; control_count=0
     control_steps=int(round(cfg.control_dt/cfg.dt))
     log_steps=int(round(cfg.log_dt/cfg.dt))
@@ -518,7 +556,7 @@ def simulate(path_name: str, start: str, controller: str,
           "kappaR","kappaPP","ex","ey","etheta","exdot","eydot","ethetadot",
           "s1","s2","initial_active","s_initial","terminal_active","s_h","vdot_cmd","wdot_cmd","cross_track","signed_cross_track","goal_distance",
           "heading_distance","progress","carrot_index","carrot_x","carrot_y",
-          "carrot_heading","carrot_jump","wheel_l","wheel_r","limited", "integral_e2")
+          "carrot_heading","carrot_jump","wheel_l","wheel_r","limited","guard_active", "integral_e2")
     hist={k:[] for k in keys}
     failure="";failure_time=math.nan
     stop_time=math.nan
@@ -570,10 +608,11 @@ def simulate(path_name: str, start: str, controller: str,
             # Terminal alignment takes precedence if already at the final position.
             if terminal_active:
                 initial_pending=False
-            candidate_idx=_carrot_index(path,x,y,nearest_segment,cfg.lookahead)
+            candidate=carrot_reference(path,x,y,nearest_segment,cfg.lookahead,cfg.v_ref)
+            candidate_idx=candidate.idx
             initial_bearing=None
             if initial_pending:
-                cx,cy=map(float,path.xy[candidate_idx])
+                cx,cy=candidate.x,candidate.y
                 dx_i,dy_i=cx-x,cy-y
                 if math.hypot(dx_i,dy_i)<=1e-9:
                     initial_pending=False  # no bearing exists at a coincident carrot
@@ -601,9 +640,10 @@ def simulate(path_name: str, start: str, controller: str,
             jump_now=int(prev_carrot>=0 and prev_carrot!=idx)
             carrot_jumps+=jump_now
             prev_carrot=idx
-            car=_reference(path,idx,0.0 if (terminal_active or initial_active) else cfg.v_ref)
+            car=_reference(path,idx,0.0) if terminal_active else candidate
             if initial_active:
                 car=Ref(idx,car.x,car.y,initial_bearing,0.,0.,0.)
+            before_guard=command_memory.regularizations+sign_crossings
             try:
                 if initial_active:
                     ex_i,ey_i,sh_i=_error(x,y,theta,car.x,car.y,car.heading)
@@ -638,6 +678,8 @@ def simulate(path_name: str, start: str, controller: str,
                 failure=str(exc);failure_time=t
                 # The current step still appears in decimated history below.
                 current_cmd.update(v_cmd=float('nan'),w_cmd=float('nan'))
+            guard_active=command_memory.regularizations+sign_crossings>before_guard
+            guarded_updates+=int(guard_active)
             if not failure:
                 if cfg.limit_physical:
                     target_l,target_r,speed_limited=_wheel_targets(
@@ -675,7 +717,7 @@ def simulate(path_name: str, start: str, controller: str,
                     eth if initial_active else math.nan,terminal_active,
                     goal_eth if terminal_active else math.nan,current_cmd["vdot_cmd"],
                     current_cmd["wdot_cmd"],crosstrack,signed_track,gdist,hdist,progress,
-                    car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,cumulative_e2)
+                    car.idx,car.x,car.y,car.heading,jump_now,ul,ur,limited,guard_active,cumulative_e2)
             for k,val in zip(keys,values):hist[k].append(float(val))
         if failure or goal_ok:
             break
@@ -689,7 +731,7 @@ def simulate(path_name: str, start: str, controller: str,
                {k:np.asarray(v,dtype=np.float32) for k,v in full.items()},
                failure,failure_time,current_cmd["command_type"],
                limit_count/max(1,control_count),carrot_jumps,stop_time,
-               command_memory.regularizations+sign_crossings)
+               command_memory.regularizations+sign_crossings,guarded_updates,control_count)
 
 
 def evaluate(run: Run, position_tolerance:float|None=None,
@@ -728,6 +770,7 @@ def evaluate(run: Run, position_tolerance:float|None=None,
             "ise_m2s":integral,"settling_s":duration if success else math.nan,
             "carrot_jumps":run.carrot_jumps,
             "regularization_events":run.regularization_events,
+            "guarded_updates":run.guarded_updates,"controller_updates":run.controller_updates,
             "limited_pct":100*run.limit_fraction}
 
 

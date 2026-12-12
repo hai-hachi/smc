@@ -5,7 +5,7 @@ import numpy as np
 
 from smc_lab.study import (
     PATHS, STARTS, CONTROLLERS, SURFACES, StudyConfig, _CommandMemory,
-    _carrot_index, _reference, _rk4_step, WHEEL_ACCEL_MAX, WHEEL_BASE_M,
+    carrot_reference, _carrot_index, _reference, _rk4_step, WHEEL_ACCEL_MAX, WHEEL_BASE_M,
     WHEEL_MAX_MPS, SingularController, controller_command, cumulative_rmse,
     evaluate, make_path, simulate, start_pose, wrap,
 )
@@ -27,13 +27,21 @@ class StudyGeometryTests(unittest.TestCase):
                     self.assertGreater(len(p.xy),100)
                     self.assertTrue(np.all(np.isfinite(p.kappa)))
 
-    def test_only_circle_is_closed_and_returns_to_start(self):
+    def test_circle_is_open_300_degree_arc(self):
         p=make_path("circle")
-        self.assertTrue(p.closed)
-        np.testing.assert_allclose(p.xy[0],p.xy[-1],atol=1e-7)
-        self.assertAlmostEqual(wrap(p.yaw[-1]-p.yaw[0]),0.,places=8)
-        for name in ("point","straight","rectilinear","sine"):
+        self.assertFalse(p.closed)
+        self.assertAlmostEqual(p.yaw[-1],math.radians(300))
+        self.assertAlmostEqual(p.length,2*math.radians(300),delta=.002)
+        self.assertGreater(math.dist(p.xy[0],p.xy[-1]),1.)
+        for name in PATHS:
             self.assertFalse(make_path(name).closed)
+
+    def test_interpolated_carrot(self):
+        p=make_path("straight")
+        r=carrot_reference(p,.013,0.,0,.6,.3)
+        self.assertAlmostEqual(r.x,.613)
+        self.assertAlmostEqual(r.curvature,0.)
+        self.assertAlmostEqual(r.omega,0.)
 
     def test_rectilinear_open_step_geometry_and_corner_curvature(self):
         p=make_path("rectilinear")
@@ -227,13 +235,6 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertLessEqual(loose["success_s"],tight["success_s"] if tight["success"] else math.inf)
         np.testing.assert_array_equal(r.fine["integral_e2"],fine_before)
 
-    def test_closed_loop_cannot_succeed_without_one_lap(self):
-        r=simulate("circle","a","II.2",StudyConfig(duration=2.))
-        # Even absurdly permissive goal tolerances cannot register a completed lap.
-        m=evaluate(r,100.,180.)
-        self.assertFalse(m["success"])
-        self.assertLess(r.fine["progress"][-1],r.path_data.length*.985)
-
     def test_failed_or_singular_runs_keep_partial_rmse(self):
         r=simulate("straight","c","I.4",StudyConfig(duration=6.))
         m=evaluate(r)
@@ -364,12 +365,6 @@ class SimulationEvaluationTests(unittest.TestCase):
                 self.assertTrue(run.history["terminal_active"][0])
                 np.testing.assert_allclose(run.history["goal_distance"],1.,atol=1e-9)
 
-    def test_terminal_heading_respects_closed_lap(self):
-        cfg=StudyConfig(duration=.15,pos_tolerance=100.,terminal_heading=True)
-        run=simulate("circle","a","II.2",cfg)
-        self.assertFalse(np.any(run.history["terminal_active"]))
-        self.assertFalse(evaluate(run)["success"])
-
     def test_terminal_stop_sets_requested_and_actual_velocities_to_zero(self):
         cfg=StudyConfig(duration=25.,limit_physical=False)
         run=simulate("straight","a","II.2",cfg)
@@ -381,13 +376,6 @@ class SimulationEvaluationTests(unittest.TestCase):
         self.assertAlmostEqual(run.stop_time,float(run.history["t"][-1]),places=8)
         self.assertAlmostEqual(m["ise_m2s"],m["settling_s"]*m["rmse_m"]**2,
                                delta=5e-5)
-
-    def test_stop_rule_requires_heading_and_one_lap(self):
-        cfg=StudyConfig(duration=.15,pos_tolerance=100.,
-                        heading_tolerance_deg=180.)
-        run=simulate("circle","a","II.2",cfg)
-        self.assertTrue(math.isnan(run.stop_time))
-        self.assertFalse(evaluate(run)["success"])
 
     def test_no_endpoint_slowdown_in_reference(self):
         for path_type in ("straight","rectilinear","circle","sine"):

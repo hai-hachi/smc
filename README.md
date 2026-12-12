@@ -223,3 +223,6 @@ count. Because point-goal and path-cross-track errors differ, success and
 accuracy are also reported by path family. No common-time RMSE is shown.
 
 The `st.dataframe` single-cell selection interface requires Streamlit `>=1.56`.
+
+### Open arc and interpolated carrot
+The circle is now an open 300-degree arc of radius 2 m. The controller uses the forward exit intersection of the lookahead circle with segment (i-1,i), and signed circumcircle curvature through i-2, the intersection, and i+1 (clamped at boundaries). If no exit exists, use the endpoint inside the radius or the nearest forward segment projection. Ranking labels identify success-only averages and report common successful cases and guard-update percentages separately.

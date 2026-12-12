@@ -19,7 +19,7 @@ import streamlit as st
 from smc_lab.study import (
     CONTROLLERS, CONTROLLER_LABELS, PATHS, STARTS, START_LABELS, SURFACES, StudyConfig, Run,
     WHEEL_BASE_M, WHEEL_MAX_MPS, WHEEL_ACCEL_MAX, WHEEL_MAX_RPM,
-    make_path, start_pose, simulate, evaluate, cumulative_rmse, wrap,
+    make_path, start_pose, simulate, evaluate, cumulative_rmse, wrap, carrot_reference,
 )
 from smc_lab.manifolds import projected_manifold, saturation_bands
 from smc_lab.config_io import encode_config, decode_config
@@ -189,7 +189,7 @@ with st.sidebar:
         pos_tol=st.slider("Final pose radius (m)",0.02,0.6,0.10,0.01,key="cfg_pos_tol")
         yaw_tol=st.slider("Final heading tolerance (degrees)",1.,45.,5.,1.,key="cfg_heading_tol")
         st.caption("At the final pose, stop the robot immediately (v=ω=0). "
-                   "Closed paths also require 98.5% of a lap. "
+                   "All five paths are open. "
                    "Changing tolerances requires resimulation.")
     with st.expander("Initial heading SMC",expanded=True):
         initial_heading=st.checkbox("Enable initial heading SMC",value=False,key="cfg_initial_heading",
@@ -421,7 +421,7 @@ with tab_setup:
             if any(k in failures for k in todo):
                 st.warning("Some runs raised execution errors; their cells are marked ERROR.")
             st.rerun()
-    st.caption("Path goal types: point is stationary pose regulation; circle is one-lap closed, "
+    st.caption("Path goal types: point is stationary pose regulation; circle is an open 300-degree arc, "
                "while straight/rectilinear/sine are open. No endpoint speed scaling is applied.")
 
 
@@ -434,13 +434,16 @@ with tab_carrot:
         x0,y0,th0=start_pose(path,cc)
         i=0; h=None
         rx,ry=x0,y0
-        carrot_i=0
+        preview=carrot_reference(path,rx,ry,0,cfg.lookahead,cfg.v_ref)
+        carrot_i=preview.idx
+        cx,cy,ck=preview.x,preview.y,preview.curvature
         st.info("Run an experiment to replay the robot-dependent carrot. The static path profile below is available now.")
     else:
         h=inspecting.history
         i=int(np.argmin(abs(h["t"]-inspect_t)))
         rx,ry=float(h["x"][i]),float(h["y"][i]);th0=float(h["theta"][i])
         carrot_i=int(h["carrot_index"][i])
+        cx,cy,ck=(float(h[k][i]) for k in ("carrot_x","carrot_y","kappaR"))
     fig=go.Figure()
     fig.add_trace(go.Scatter(x=path.xy[:,0],y=path.xy[:,1],mode="lines+markers",
                 line=dict(color="#94A3B8",width=2),marker=dict(size=4,color="#64748B"),
@@ -451,18 +454,16 @@ with tab_carrot:
     fig.add_annotation(x=rx+0.28*math.cos(th0),y=ry+0.28*math.sin(th0),
         ax=rx,ay=ry,axref="x",ayref="y",showarrow=True,text="",
         arrowhead=2,arrowsize=0.8,arrowwidth=1.0,arrowcolor="#2563EB")
-    n_unique=len(path.xy)-1 if path.closed else len(path.xy)
-    neighbor_ids=([max(0,carrot_i-1),carrot_i,min(len(path.xy)-1,carrot_i+1)]
-                  if not path.closed else [(carrot_i-1)%n_unique,carrot_i%n_unique,(carrot_i+1)%n_unique])
-    colors=["#9333EA","#F59E0B","#9333EA"]
-    for j,ni in enumerate(neighbor_ids):
+    neighbor_ids=[max(0,carrot_i-2),min(len(path.xy)-1,carrot_i+1)]
+    for ni,label in zip(neighbor_ids,("i-2","i+1")):
         fig.add_trace(go.Scatter(x=[path.xy[ni,0]],y=[path.xy[ni,1]],mode="markers",
-            marker=dict(size=15 if j==1 else 11,color=colors[j],symbol="circle"),
-            name=("A (previous point)","B (carrot)","C (next point)")[j]))
+            marker=dict(size=11,color="#9333EA"),name=label))
+    fig.add_trace(go.Scatter(x=[cx],y=[cy],mode="markers",
+        marker=dict(size=15,color="#F59E0B"),name="Interpolated carrot"))
     phi=np.linspace(0,2*math.pi,160)
     fig.add_trace(go.Scatter(x=rx+cfg.lookahead*np.cos(phi),y=ry+cfg.lookahead*np.sin(phi),
              line=dict(color="#2563EB",dash="dot",width=1.5),mode="lines",name="Lookahead radius"))
-    fig.add_trace(go.Scatter(x=[rx,path.xy[carrot_i,0]],y=[ry,path.xy[carrot_i,1]],
+    fig.add_trace(go.Scatter(x=[rx,cx],y=[ry,cy],
              mode="lines",line=dict(color="#F59E0B",dash="dash"),name="Robot → carrot"))
     fig.update_layout(xaxis_title="x (m)",yaxis_title="y (m)")
     all_x=np.r_[path.xy[:,0],h["x"]] if h is not None else path.xy[:,0]
@@ -472,16 +473,16 @@ with tab_carrot:
     fig.update_yaxes(range=[float(np.min(all_y))-pad,float(np.max(all_y))+pad])
     panel_plot(fig,530,True,key=f"carrot-geometry-{inspect_path}-{cc}-{inspect_controller}")
     c1,c2,c3,c4=st.columns(4)
-    c1.metric("Carrot waypoint",f"#{carrot_i}")
-    c2.metric("Three-point curvature",f"{path.kappa[carrot_i]:+.3f} 1/m")
+    c1.metric("Segment upper index",f"#{carrot_i}")
+    c2.metric("Three-point curvature",f"{ck:+.3f} 1/m")
     shown_v=float(h["vR"][i]) if h is not None else (0. if inspect_path=="point" else cfg.v_ref)
-    shown_w=float(h["omegaR"][i]) if h is not None else path.kappa[carrot_i]*shown_v
+    shown_w=float(h["omegaR"][i]) if h is not None else ck*shown_v
     c3.metric("Active reference vR",f"{shown_v:.3f} m/s")
     c4.metric("Active reference ωR",f"{shown_w:+.3f} rad/s")
     if h is not None and bool(h["initial_active"][i]):
         st.caption("Initial heading SMC uses the robot-to-carrot bearing, not the path tangent.")
-    st.caption("The selected carrot is an **existing discrete waypoint** (no interpolation). "
-               "Its tangent and curvature come from the point and its two neighbors. "
+    st.caption("The carrot is the forward lookahead-circle intersection with segment (i-1,i). "
+               "Curvature uses i-2, carrot, i+1; endpoint indices are clamped. "
                "This is a controlled Nav2-inspired experiment, not an exact RPP carrot copy.")
     fig=go.Figure()
     path_rate=(0.0 if inspect_path=="point" else cfg.v_ref)
@@ -1135,18 +1136,20 @@ with tab_summary:
         errors_count=sum((p,c,code) in failures for p in PATHS for c in STARTS)
         ranks.append({"Controller":nice(code),
             "Completed / 25":len(passed),"Attempted":len(checked)+errors_count,
-            "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+            "Median arrival (success only, s)":float(np.median([m["settling_s"] for m in passed]))
                 if passed else math.nan,
-            "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+            "Mean RMSE (success only, m)":float(np.mean([m["rmse_m"] for m in passed]))
                 if passed else math.nan,
-            "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+            "Mean ISE (success only, m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
                 if passed else math.nan,
-            "Singular":sum(all_meta[k]["status"]=="SINGULAR" for k in checked),
+            "Singular failures":sum(all_meta[k]["status"]=="SINGULAR" for k in checked),
+            "Runs with guard events":sum(all_meta[k]["regularization_events"]>0 for k in checked),
+            "Guarded updates (%)":100*sum(all_meta[k]["guarded_updates"] for k in checked)/max(1,sum(all_meta[k]["controller_updates"] for k in checked)),
             "Guarded interventions":sum(all_meta[k]["regularization_events"] for k in checked),
             "Timeout / other failure":sum(all_meta[k]["status"] in ("TIMEOUT","FAILED") for k in checked),
             "Engine errors":errors_count})
     ranking=pd.DataFrame(ranks).sort_values(
-        ["Completed / 25","Median T_s (s)","Mean RMSE (m)","Mean ISE (m²·s)","Singular"],
+        ["Completed / 25","Median arrival (success only, s)","Mean RMSE (success only, m)","Mean ISE (success only, m²·s)","Singular failures"],
         ascending=[False,True,True,True,True],na_position="last")
     st.subheader("Controller ranking")
     st.caption("Priority: successful experiments, then median T_s, RMSE, ISE and singularities. "
@@ -1154,6 +1157,11 @@ with tab_summary:
                "runs against strict SMC runs with care. Point-goal and path errors "
                "are summarized separately by path family.")
     st.dataframe(ranking,hide_index=True,use_container_width=True)
+    common=[(p,c) for p in PATHS for c in STARTS if all((p,c,k) in all_meta and all_meta[(p,c,k)]["success"] for k in CONTROLLERS)]
+    st.subheader("Matched successful cases")
+    st.caption(f"{len(common)} identical experiments successful for all six controllers; failed-run metrics are censored and not ranked.")
+    if common:
+        st.dataframe(pd.DataFrame([{"Controller":nice(k),"Cases":len(common),"Mean RMSE (m)":np.mean([all_meta[(p,c,k)]["rmse_m"] for p,c in common]),"Mean ISE (m²·s)":np.mean([all_meta[(p,c,k)]["ise_m2s"] for p,c in common]),"Median arrival (s)":np.median([all_meta[(p,c,k)]["settling_s"] for p,c in common])} for k in CONTROLLERS]),hide_index=True,use_container_width=True)
     if len(all_meta)+len(failures)<25*len(CONTROLLERS):
         st.warning("Provisional ranking: fewer than 150 runs are available. "
                    "Only compare controllers that ran the same experiments.")
@@ -1165,11 +1173,11 @@ with tab_summary:
             passed=[m for m in data if m["success"]]
             by_path.append({"Path":NAMES[p],"Controller":nice(code),
                  "Attempted":len(data),"Successful":len(passed),
-                 "Median T_s (s)":float(np.median([m["settling_s"] for m in passed]))
+                 "Median arrival (success only, s)":float(np.median([m["settling_s"] for m in passed]))
                                    if passed else math.nan,
-                 "Mean RMSE (m)":float(np.mean([m["rmse_m"] for m in passed]))
+                 "Mean RMSE (success only, m)":float(np.mean([m["rmse_m"] for m in passed]))
                                    if passed else math.nan,
-                 "Mean ISE (m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
+                 "Mean ISE (success only, m²·s)":float(np.mean([m["ise_m2s"] for m in passed]))
                                    if passed else math.nan})
     with st.expander("Breakdown by path family",expanded=True):
         st.dataframe(pd.DataFrame(by_path),hide_index=True,use_container_width=True)
