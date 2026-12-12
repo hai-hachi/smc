@@ -1024,7 +1024,7 @@ with tab_summary:
             rows.append(row)
     summary=pd.DataFrame(rows)
     styles="""<style>
-.smc-matrix-scroll{overflow:auto;max-height:860px;border:1px solid #a5b3c8;border-radius:9px;margin:9px 0}
+.smc-matrix-scroll{overflow:auto;max-height:1800px;border:1px solid #a5b3c8;border-radius:9px;margin:9px 0}
 .smc-matrix{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:1270px;width:100%;font-family:inherit}
 .smc-matrix th{position:sticky;top:0;background:#e9eef5;color:#16243a;font-weight:700;
  z-index:2;border-bottom:1px solid #b6c4d2;padding:9px 4px;text-align:center;font-size:12px}
@@ -1106,7 +1106,7 @@ with tab_summary:
     with st.expander("Select a case / controller to inspect in Tabs 2–5"):
         st.dataframe(summary,hide_index=True,on_select=_summary_cell_callback,
                      selection_mode="single-cell",key="rmse_summary_selection",
-                     use_container_width=True,height=760)
+                     use_container_width=True,height=1500)
     failure_rows=[]
     for (path_name,case,code),m in all_meta.items():
         if not m["success"]:
